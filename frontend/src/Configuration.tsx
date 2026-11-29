@@ -31,7 +31,10 @@ const MAIN = ["hostname", "port", "executable_file", "log_level"]
  * use, every equipment with its parameters, and the links between them. The
  * raw XML is a press away.
  */
-type EccFile = { step: string; name: string; path: string; text: string }
+type EccFile = { step: string; name: string; path: string; text: string; binary?: boolean; size?: number }
+type Listed = { path: string; size: number; mtime: number }
+
+const humanBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} kB` : `${(n / 1048576).toFixed(1)} MB`)
 
 export function Configuration({
   path,
@@ -69,6 +72,43 @@ export function Configuration({
   useEffect(() => {
     if (eccConfig?.configure) void openFile("configure", eccConfig.configure)
   }, [eccConfig?.configure])
+  // Every file of configurefiles/: listed on opening the tab, read when pressed.
+  const [files, setFiles] = useState<{ base: string; files: Listed[]; where?: string } | null>(null)
+  const [filesError, setFilesError] = useState<string | null>(null)
+  const [filter, setFilter] = useState("")
+  const listFiles = async () => {
+    setFilesError(null)
+    try {
+      const answer = await fetch("api/rcc/config-files")
+      const data = await answer.json()
+      if (!answer.ok) throw new Error(data.detail ?? answer.statusText)
+      setFiles(data)
+    } catch (err) {
+      setFilesError(String(err instanceof Error ? err.message : err))
+    }
+  }
+  useEffect(() => {
+    void listFiles()
+  }, [path])
+  /** Any file of configurefiles/: an .xcfg opens as cconfiged's tree, the rest as text. */
+  const openAny = async (rel: string) => {
+    if (rel.endsWith(".xcfg")) {
+      setFileView("tree")
+      return openFile("file", rel)
+    }
+    setFileError(null)
+    try {
+      const answer = await fetch(`api/rcc/config-file?name=${encodeURIComponent(rel)}`)
+      const data = await answer.json()
+      if (!answer.ok) throw new Error(data.detail ?? answer.statusText)
+      setFile({ step: "file", name: rel, path: data.path, text: data.text ?? "", binary: data.binary, size: data.size })
+      setFileView("text")
+    } catch (err) {
+      setFile(null)
+      setFileError(String(err instanceof Error ? err.message : err))
+    }
+  }
+  const shown = (files?.files ?? []).filter((f) => !filter || f.path.toLowerCase().includes(filter.toLowerCase()))
   const STEPS = ["describe", "prepare", "configure"]
   const same = (a: Record<string, string>, b: Record<string, string> | null) => !!b && STEPS.every((k) => a[k] === b[k])
 
@@ -122,9 +162,39 @@ export function Configuration({
         ) : null}
       </Panel>
 
+      {/* Every file of the experiment's configurefiles/, to read any of them. */}
+      <Panel
+        title={`Configuration files${files ? ` · ${files.files.length}` : ""}`}
+        actions={
+          <span className="gn-tags">
+            <input className="neon-input gn-find" placeholder="Filter by name" value={filter} onChange={(e) => setFilter(e.currentTarget.value)} />
+            <Command small onRun={() => void listFiles()}>
+              List again
+            </Command>
+          </span>
+        }
+      >
+        <NoticeLine tone={filesError ? "warn" : null}>{filesError ?? (files ? `${files.base} · read on ${files.where ?? "the DAQ container"}` : "listing…")}</NoticeLine>
+        <div className="gn-cfglist">
+          {shown.map((f) => (
+            <button
+              key={f.path}
+              type="button"
+              className={`gn-cfgfile${file?.step === "file" && file.name === f.path ? " on" : ""}`}
+              onClick={() => void openAny(f.path)}
+              title={`${files!.base}/${f.path}`}
+            >
+              <span className="gn-cfgname">{f.path}</span>
+              <span className="faint tabular">{humanBytes(f.size)}</span>
+              <span className="faint tabular">{new Date(f.mtime * 1000).toLocaleString()}</span>
+            </button>
+          ))}
+        </div>
+      </Panel>
+
       {/* The ECC's own configuration (.xcfg): the set the run control has selected, the sets the
           ECC offers, and the file picked -- the selected configure file unless another is pressed. */}
-      <Panel title="ECC configuration">
+      <Panel title={file?.step === "file" ? `File · ${file.name}` : "ECC configuration"}>
         <div className="gn-ecc">
           {(eccChoices.length ? eccChoices : eccConfig ? [eccConfig] : []).map((set, i) => (
             <div key={i} className={`gn-eccset${same(set, eccConfig) ? " on" : ""}`}>
@@ -140,8 +210,14 @@ export function Configuration({
             </div>
           ))}
         </div>
-        <NoticeLine tone={fileError ? "warn" : null}>{fileError ?? (file ? file.path : "Press a configuration to read its file.")}</NoticeLine>
-        {file ? (
+        <NoticeLine tone={fileError ? "warn" : null}>{fileError ?? (file ? file.path : "Press a configuration, or a file in the list above, to read it.")}</NoticeLine>
+        {file && !file.name.endsWith(".xcfg") ? (
+          file.binary ? (
+            <span className="faint">A binary file ({humanBytes(file.size ?? 0)}): not shown.</span>
+          ) : (
+            <pre className="gn-raw">{file.text}</pre>
+          )
+        ) : file ? (
           <>
             <span className="gn-tags">
               <Command small on={fileView === "tree"} onRun={() => setFileView("tree")}>

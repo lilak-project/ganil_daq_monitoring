@@ -110,3 +110,8 @@ RCC_TIMEOUT = float(os.environ.get("RCC_TIMEOUT", "5"))
 RCC_COMMAND_TIMEOUT = float(os.environ.get("RCC_COMMAND_TIMEOUT", "120"))
 #: How often the RCC's state is asked. A SOAP question costs the DAQ nothing.
 RCC_POLL = float(os.environ.get("RCC_POLL", "3"))
+
+#: The experiment's configurefiles/ folder on THIS machine, when it is reachable
+#: here (a Mac with copies, a host bind mount). Empty: ask the RCC which
+#: configuration is loaded and read the folder out of the DAQ container.
+CONFIG_DIR = os.environ.get("GANIL_CONFIG_DIR", "")

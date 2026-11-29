@@ -42,17 +42,13 @@ daemon thread and every failure is logged and dropped.
 
 from __future__ import annotations
 
-import json
 import logging
-import socket
-import threading
-import urllib.error
-import urllib.request
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import portal_peer
+from lilak_daq.elog import CREDENTIALS, HANDSHAKE, LOG_TYPE_END, LOG_TYPE_START, ElogLink, system_handshake
+
 from .config import ACQ_ROOT, DATA_DIR
 from .runs import Attempt
 
@@ -60,18 +56,9 @@ log = logging.getLogger("ganil.elog")
 
 router = APIRouter(tags=["elog"])
 
-#: Where elog's address and our token are kept. Written 0600: the token can
-#: post logs as this system.
-CREDENTIALS_FILE = DATA_DIR / "elog_credentials.json"
-
-#: elog's own log_type map (routes/logs.py). Only the two boundaries are pushed
-#: from here; Init and Monitoring are the operator's to write.
-LOG_TYPE_START = 12
-LOG_TYPE_END = 13
-
-#: Long enough for a busy elog, short enough that a stuck one cannot pile up
-#: threads across a shift.
-TIMEOUT = 5.0
+#: elog's address and our token (0600), and the push -- shared, lilak_daq.elog.
+link = ElogLink(DATA_DIR / "elog_credentials.json", log)
+_push = link.push
 
 #: A start announced more than this long after it happened was not observed --
 #: it was adopted from the log at startup. Well above START_SETTLE.
@@ -83,35 +70,9 @@ JOINED_LATE_SECONDS = 60.0
 #: format does not declare is stored on the entry but nothing renders it.
 FIELD_KEYS = ("run_number", "note")
 
-_lock = threading.Lock()
-
-
-# ── Credentials ──────────────────────────────────────────────────────────────
-
-def load_credentials() -> dict[str, str]:
-    """elog's address and our token, or {} before registration."""
-    try:
-        data = json.loads(CREDENTIALS_FILE.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def save_credentials(elog_url: str, elog_token: str) -> None:
-    with _lock:
-        CREDENTIALS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        CREDENTIALS_FILE.write_text(
-            json.dumps({"elog_url": elog_url, "elog_token": elog_token}, indent=2) + "\n"
-        )
-        try:
-            CREDENTIALS_FILE.chmod(0o600)
-        except OSError:                   # pragma: no cover - exotic filesystem
-            log.warning("could not restrict permissions on %s", CREDENTIALS_FILE)
-
 
 def registered() -> bool:
-    creds = load_credentials()
-    return bool(creds.get("elog_url") and creds.get("elog_token"))
+    return link.registered()
 
 
 # ── The endpoint elog calls ──────────────────────────────────────────────────
@@ -127,33 +88,18 @@ async def elog_endpoint(request: Request):
 
     event = envelope.get("event")
 
-    if event == "elog_handshake":
+    if event == HANDSHAKE:
         log.info("elog handshake from %s", envelope.get("elog_url") or "?")
-        return {
-            "name": "GANIL DAQ",
-            "description": ("GANIL run control, watched — pushes run start and end "
-                            "with the operator's note, and answers with the run "
-                            "going now when asked. Read-only: it cannot start or "
-                            "stop a run."),
-            "hostname": socket.gethostname(),
-            "directory": str(ACQ_ROOT),
-            # The whole point: elog creates the Init/Start/End/Monitoring run
-            # formats for us and issues a token.
-            "is_system": True,
-            # Empty on purpose. A system's fields are the run formats elog seeds
-            # itself; declaring more here would create a second, unused format.
-            "log_fields": [],
-        }
+        return system_handshake(
+            "GANIL DAQ",
+            "GANIL run control — pushes run start and end with the operator's note, and "
+            "answers with the run going now when asked. A portal manager or an admin of "
+            "the service can also send Init, Start, Stop and storage on/off from its page.",
+            str(ACQ_ROOT),
+        )
 
-    if event == "elog_credentials":
-        elog_url = str(envelope.get("elog_url") or "").strip()
-        token = str(envelope.get("elog_token") or "").strip()
-        if not elog_url or not token:
-            return JSONResponse(status_code=400,
-                                content={"detail": "elog_url and elog_token are both required"})
-        save_credentials(elog_url, token)
-        log.info("elog credentials stored; will push runs to %s", elog_url)
-        return {"ok": True}
+    if event == CREDENTIALS:
+        return link.take_credentials(envelope)
 
     # No `event` key: this is elog asking for data, not announcing itself.
     if event is None and ("mode" in envelope or "format_id" in envelope):
@@ -253,58 +199,6 @@ def status_reply(envelope: dict) -> dict:
 
 
 # ── Pushing a run boundary ───────────────────────────────────────────────────
-
-def _post(log_type: int, run_number: int, title: str, body: str,
-          fields: dict | None = None) -> None:
-    """One log into elog. Runs on its own thread; never raises to the caller."""
-    creds = load_credentials()
-    url, token = creds.get("elog_url"), creds.get("elog_token")
-    if not url or not token:
-        log.debug("no elog credentials yet; run %s not pushed", run_number)
-        return
-
-    try:
-        # Resolved per call: elog is portal-managed too, and its port is
-        # assigned at start time (see portal_peer).
-        target = portal_peer.resolve(url.rstrip("/")) + "/api/logs"
-    except portal_peer.PortalPeerError as err:
-        log.warning("cannot reach elog for run %s: %s", run_number, err)
-        return
-
-    envelope = {
-        "title": title,
-        "body": body,
-        "log_type": log_type,
-        "run_number": run_number,
-        "is_auto": True,
-    }
-    if fields:
-        envelope["format_fields"] = fields
-    request = urllib.request.Request(
-        target, data=json.dumps(envelope).encode("utf-8"),
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {token}"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
-            if answer.status not in (200, 201):
-                log.warning("elog answered %s for run %s", answer.status, run_number)
-            else:
-                log.info("run %s: %s pushed to elog", run_number,
-                         "start" if log_type == LOG_TYPE_START else "end")
-    except (urllib.error.URLError, OSError, ValueError) as err:
-        # The logbook being unreachable must never be the watcher's problem.
-        log.warning("could not push run %s to elog: %s", run_number, err)
-
-
-def _push(log_type: int, run_number: int, title: str, body: str,
-          fields: dict | None = None) -> None:
-    threading.Thread(
-        target=_post, args=(log_type, run_number, title, body, fields),
-        name=f"elog-push-{run_number}", daemon=True,
-    ).start()
-
 
 def _number(value: float | int | None) -> float | None:
     """A number for elog, sent as a PLAIN number rather than a wrapper.

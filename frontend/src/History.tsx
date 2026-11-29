@@ -119,7 +119,14 @@ export function History({ attempts, orphans, runDir }: { attempts: Attempt[]; or
                       <Table.Td className="tabular gn-right">
                         {attempt.files.length ? humanSize(attempt.size) : <span className="faint">{attempt.storage_off ? "storage off" : "no file"}</span>}
                       </Table.Td>
-                      <Table.Td style={{ whiteSpace: "pre-wrap" }}>{attempt.note}</Table.Td>
+                      <Table.Td style={{ whiteSpace: "pre-wrap" }}>
+                        {attempt.note}
+                        {attempt.followers?.length ? (
+                          <div className="faint" title="Services attached to this run (Settings of theirs: attach), and the run each made">
+                            {attempt.followers.map((f) => `${f.follower} run ${f.their_run}`).join(" · ")}
+                          </div>
+                        ) : null}
+                      </Table.Td>
                     </Table.Tr>
                     {isOpen ? (
                       <Table.Tr className="gn-detail">

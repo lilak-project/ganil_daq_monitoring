@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Command, Events, NoticeLine, Panel } from "@neon"
 
-type Values = { acq_root: string; rcc_host: string; rcc_port: number; rcc_poll: number }
+type Values = { acq_root: string; rcc_host: string; rcc_port: number; rcc_poll: number; config_dir: string }
 type Loaded = {
   values: Values
   defaults: Values
@@ -97,6 +97,7 @@ export function Settings() {
             )}
           </div>
           {field("acq_root", "Acquisition folder", `logs in log/, data in run/ · experiments listed from ${loaded.experiments_dir}`, true)}
+          {field("config_dir", "Configuration folder", "configurefiles/ on this machine, read directly (empty: ask the run control and read the DAQ container)", true)}
         </div>
       </Panel>
 

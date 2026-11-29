@@ -97,3 +97,10 @@
 .gn-hits { display: flex; flex-wrap: wrap; gap: 2px 12px; max-height: 120px; overflow: auto; font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); }
 .gn-hit { all: unset; cursor: pointer; }
 .gn-hit:hover { color: var(--neon-accent); text-decoration: underline; }
+/* configurefiles/: one line a file, path | size | date. */
+.gn-cfglist { max-height: 260px; overflow: auto; font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); border: 1px solid var(--neon-line); }
+.gn-cfgfile { all: unset; display: grid; grid-template-columns: minmax(0, 1fr) 80px 190px; gap: 12px; padding: 1px 8px; cursor: pointer; width: 100%; box-sizing: border-box; }
+.gn-cfgfile > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gn-cfgfile:hover { background: var(--neon-raise); }
+.gn-cfgfile.on { color: var(--neon-accent); }
+.gn-cfgfile > span:nth-child(2) { text-align: right; }

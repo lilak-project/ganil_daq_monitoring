@@ -24,6 +24,8 @@ export type Attempt = {
   storage_off: boolean
   from_server_log: boolean
   files: DataFile[]
+  /** Runs other services made by following this one (attach). */
+  followers?: { follower: string; their_run: string | number }[]
 }
 
 /** Bytes as an operator reads them. Binary units, because that is what `ls -lh`

@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import access, elog, rcc, settings
+from . import access, elog, rcc, runlink, settings
 from .config import BROADCAST_INTERVAL, DEFAULT_RUN_LIMIT, STATIC_DIR
 from .monitor import monitor
 
@@ -37,6 +37,7 @@ log = logging.getLogger("ganil")
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.load()
     elog.install(monitor)
+    runlink.install(monitor)        # other services attach to this run (lilak_daq)
     monitor.start()
     rcc.watch.start()
     if not elog.registered():
@@ -90,6 +91,10 @@ async def control_gate(request: Request, call_next):
 def status_payload() -> dict:
     return {**monitor.snapshot(), "rcc": rcc.watch.last()}
 
+
+# The run signal others attach to: GET /api/run, /api/run/link, subscribe, event.
+if runlink.link is not None:
+    app.include_router(runlink.link.router())
 
 # The LILAK elog handshake, and the credentials it posts back; see app/elog.py.
 app.include_router(elog.router)
@@ -153,7 +158,12 @@ async def command(verb: str, request: Request) -> dict:
         body = {}
     note = str(body.get("note", "")) if isinstance(body, dict) else ""
     caller = await run_in_threadpool(access.who, request)
-    return await run_in_threadpool(rcc.watch.command, verb, caller.get("name") or "standalone", note)
+    result = await run_in_threadpool(rcc.watch.command, verb, caller.get("name") or "standalone", note)
+    if verb == "init" and result.get("ok") and runlink.link is not None:
+        # Start and stop reach followers when the logs show them (runlink.py); an
+        # Init has no line there, so it is announced as it is sent.
+        runlink.link.announce("init", (result.get("rcc") or {}).get("run_number"))
+    return result
 
 
 @app.get("/api/settings", tags=["control"], summary="The settings, the experiments to pick from, the first values")
@@ -209,6 +219,24 @@ async def rcc_ecc_tree(step: str, name: str, path: str = "[]") -> dict:
         raise HTTPException(status_code=404, detail=str(err)) from err
 
 
+@app.get("/api/rcc/config-files", tags=["run"], summary="Every file of the experiment's configurefiles/")
+async def rcc_config_files() -> dict:
+    try:
+        return await run_in_threadpool(rcc.config_files)
+    except rcc.RCCError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.get("/api/rcc/config-file", tags=["run"], summary="One file of configurefiles/, as text")
+async def rcc_config_file(name: str) -> dict:
+    try:
+        return await run_in_threadpool(rcc.config_read, name)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except rcc.RCCError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+
+
 @app.get("/api/rcc/ecc-find", tags=["run"], summary="Find objects and values in an ECC configuration")
 async def rcc_ecc_find(step: str, name: str, q: str) -> dict:
     try:
@@ -242,10 +270,13 @@ async def runs(limit: int = DEFAULT_RUN_LIMIT) -> dict:
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
     attempts = monitor.attempts(limit=max(1, min(limit, 5000)))
+    linked = runlink.links()
     from . import config
     return {
         "run_dir": str(config.RUN_DIR),
-        "attempts": [a.as_dict(now) for a in attempts],
+        # Each attempt with the runs that followers attached to it made (runlink.py).
+        "attempts": [{**a.as_dict(now), "followers": linked.get(f"{a.run}@{a.started.isoformat()}", [])}
+                     for a in attempts],
         "orphan_files": [f.as_dict() for f in monitor.orphans()],
     }
 

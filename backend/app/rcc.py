@@ -341,23 +341,153 @@ def ecc_file(step: str, name: str) -> dict:
     import posixpath
     import re
 
+    import hashlib
+
+    base = _config_base()
+    if step == "file":
+        # Any file of the experiment's configurefiles/, by its path in there.
+        path = _config_path(base, name)
+        data, _ = _get(path)
+        return {"step": step, "name": name, "path": path, "text": data.decode("utf-8", errors="replace"),
+                "sha": hashlib.sha256(data).hexdigest()}
     if step not in ("describe", "prepare", "configure") or not re.fullmatch(r"[\w.+-]+", name):
         raise ValueError("not an ECC configuration")
-    rcc_file = watch.last().get("config_file") or call("rccGetExperimentCfgFile")["value"]
-    cut = rcc_file.find("/configurefiles/")
-    base = rcc_file[:cut + len("/configurefiles")] if cut >= 0 else posixpath.dirname(rcc_file)
     tried = []
     for kind in ([step, "configure"] if step == "prepare" else [step]):
         for path in (f"{base}/{kind}/{kind}-{name}.xcfg", f"{base}/{kind}-{name}.xcfg"):
             tried.append(path)
             try:
-                data, _ = _docker_get(path)
+                data, _ = _get(path)
             except RCCError:
                 continue
-            import hashlib
             return {"step": step, "name": name, "path": path, "text": data.decode("utf-8", errors="replace"),
                     "sha": hashlib.sha256(data).hexdigest()}
     raise RCCError("not found: " + ", ".join(tried))
+
+
+def _host_folder() -> str | None:
+    """Settings' configurefiles/ folder on this machine, when one is set."""
+    import os
+
+    folder = config.CONFIG_DIR
+    return folder if folder and os.path.isdir(folder) else None
+
+
+def _get(path: str, limit: int = 4_000_000):
+    """A configuration file: from this machine's folder when Settings names one,
+    else out of the DAQ container."""
+    import os
+    import tarfile
+
+    folder = _host_folder()
+    if folder and path.startswith(folder.rstrip("/") + "/"):
+        try:
+            st = os.stat(path)
+            if st.st_size > limit:
+                raise RCCError(f"{path} is {st.st_size} bytes, too large")
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError as err:
+            raise RCCError(f"could not read {path}: {err}") from err
+        info = tarfile.TarInfo(os.path.basename(path))
+        info.size, info.mode, info.mtime, info.uid, info.gid = len(data), st.st_mode & 0o7777, st.st_mtime, st.st_uid, st.st_gid
+        return data, info
+    return _docker_get(path, limit)
+
+
+def _put(path: str, data: bytes, like) -> None:
+    folder = _host_folder()
+    if folder and path.startswith(folder.rstrip("/") + "/"):
+        try:
+            with open(path, "wb") as handle:
+                handle.write(data)
+        except OSError as err:
+            raise RCCError(f"could not write {path}: {err}") from err
+        return
+    _docker_put(path, data, like)
+
+
+def _config_base() -> str:
+    """The experiment's configurefiles/ folder: the one Settings names on this
+    machine, else the one in the container that holds the configuration the
+    RCC has loaded (…/run0826a/configurefiles/tebat/x.rcc.xml)."""
+    import posixpath
+
+    folder = _host_folder()
+    if folder:
+        return folder.rstrip("/")
+    if config.CONFIG_DIR:
+        raise RCCError(f"{config.CONFIG_DIR} (Settings → Configuration folder) is not a folder on this machine")
+    rcc_file = watch.last().get("config_file") or call("rccGetExperimentCfgFile")["value"]
+    if not rcc_file:
+        raise RCCError("the run control has no configuration loaded")
+    cut = rcc_file.find("/configurefiles/")
+    return rcc_file[:cut + len("/configurefiles")] if cut >= 0 else posixpath.dirname(rcc_file)
+
+
+def _config_path(base: str, rel: str) -> str:
+    """A path inside configurefiles/ -- never above it."""
+    import posixpath
+
+    rel = rel.strip().lstrip("/")
+    path = posixpath.normpath(f"{base}/{rel}")
+    if not rel or not path.startswith(base + "/"):
+        raise ValueError(f"not a file of {base}")
+    return path
+
+
+_listing: dict[str, tuple[float, list[dict]]] = {}
+
+
+def config_files() -> dict:
+    """Every file under the experiment's configurefiles/: path in there, size,
+    last change. Read with `docker cp` of the folder (headers only kept);
+    cached for a minute."""
+    import subprocess
+    import tarfile
+
+    import os
+
+    base = _config_base()
+    if _host_folder():
+        files = []
+        for top, _, names in os.walk(base):
+            for n in names:
+                full = os.path.join(top, n)
+                st = os.stat(full)
+                files.append({"path": os.path.relpath(full, base), "size": st.st_size, "mtime": st.st_mtime})
+        files.sort(key=lambda f: f["path"].lower())
+        return {"base": base, "files": files, "where": "this machine"}
+    cached = _listing.get(base)
+    if cached and time.time() - cached[0] < 60:
+        return {"base": base, "files": cached[1], "where": config.CONTAINER_NAME}
+    files = []
+    try:
+        with subprocess.Popen(["docker", "cp", f"{config.CONTAINER_NAME}:{base}", "-"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+                for member in archive:
+                    if member.isfile():
+                        rel = member.name.split("/", 1)[1] if "/" in member.name else member.name
+                        files.append({"path": rel, "size": member.size, "mtime": member.mtime})
+            proc.wait(timeout=60)
+    except (OSError, subprocess.SubprocessError, tarfile.TarError) as err:
+        raise RCCError(f"could not list {base} in {config.CONTAINER_NAME}: {err}") from err
+    files.sort(key=lambda f: f["path"].lower())
+    _listing[base] = (time.time(), files)
+    return {"base": base, "files": files, "where": config.CONTAINER_NAME}
+
+
+def config_read(rel: str, limit: int = 4_000_000) -> dict:
+    """One file of configurefiles/, as text (a binary one is said so, not shown)."""
+    import hashlib
+
+    path = _config_path(_config_base(), rel)
+    data, info = _get(path, limit)
+    binary = b"\0" in data[:8192]
+    return {"path": path, "name": rel, "size": len(data), "mtime": info.mtime, "binary": binary,
+            "sha": hashlib.sha256(data).hexdigest(),
+            "text": None if binary else data.decode("utf-8", errors="replace")}
 
 
 _trees: dict[tuple[str, str], tuple[float, object]] = {}
@@ -421,7 +551,7 @@ def ecc_save(step: str, name: str, sha: str, edits: list[dict], who: str) -> dic
 
     found = ecc_file(step, name)
     path = found["path"]
-    data, like = _docker_get(path)
+    data, like = _get(path)
     if hashlib.sha256(data).hexdigest() != sha:
         raise RCCError("the file changed since it was opened (someone saved it); reopen it and edit again")
     root = xcfg.parse(data)
@@ -450,8 +580,8 @@ def ecc_save(step: str, name: str, sha: str, edits: list[dict], who: str) -> dic
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = backups / f"{path.rsplit('/', 1)[-1]}.{stamp}"
     backup.write_bytes(data)
-    _docker_put(path, new, like)
-    check, _ = _docker_get(path)
+    _put(path, new, like)
+    check, _ = _get(path)
     if check != new:
         raise RCCError(f"{path}: what was written does not read back the same; the previous file is {backup}")
     _trees.pop((step, name), None)

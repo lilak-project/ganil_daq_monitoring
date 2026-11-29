@@ -71,6 +71,8 @@ class Monitor:
         self._rcc_offset = 0
 
         self._pending: PendingStart | None = None
+        #: First sight of runs only the server log has, by key (see _transitions).
+        self._server_seen: dict[str, float] = {}
         self._announced_start: str | None = None   # key of the last start pushed
         self._announced_end: str | None = None
         self._adopted = False
@@ -113,6 +115,7 @@ class Monitor:
             self._errors, self._storage = [], []
             self._gui_offset = self._rcc_offset = 0
             self._pending = None
+            self._server_seen = {}
             self._announced_start = self._announced_end = None
             self._adopted = False
             self._rate.clear()
@@ -321,7 +324,16 @@ class Monitor:
             # start line, the last thing the GUI ever wrote.
             settled = (latest.stopped is not None or latest.from_server_log
                        or open_event is None or open_event.closed)
-            if not settled:
+            if latest.from_server_log and latest.stopped is None:
+                # Only the server log has it so far. The GUI may write its line
+                # a moment later, which makes it a different attempt (its own
+                # start time) -- announcing now would announce the run twice and
+                # make an attached service stop and start again. Wait as long as
+                # for a note; a run started from a script never gets that line.
+                key = self._key(latest)
+                first = self._server_seen.setdefault(key, time.time())
+                settled = (time.time() - first) >= config.START_SETTLE_SECONDS
+            if not settled and not latest.from_server_log:
                 if self._pending is None or self._pending.event.time != latest.started:
                     self._pending = PendingStart(open_event, time.time())
                 settled = (time.time() - self._pending.first_seen) >= config.START_SETTLE_SECONDS

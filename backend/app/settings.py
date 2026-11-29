@@ -28,6 +28,7 @@ DEFAULTS = {
     "rcc_host": config.RCC_HOST,
     "rcc_port": config.RCC_PORT,
     "rcc_poll": config.RCC_POLL,
+    "config_dir": config.CONFIG_DIR,
 }
 
 #: Where the experiments sit side by side: two levels above the acquisition
@@ -45,6 +46,7 @@ def current() -> dict:
         "rcc_host": config.RCC_HOST,
         "rcc_port": config.RCC_PORT,
         "rcc_poll": config.RCC_POLL,
+        "config_dir": config.CONFIG_DIR,
     }
 
 
@@ -61,7 +63,9 @@ def validate(values: dict) -> dict:
     """The values cleaned, or ValueError naming what is wrong."""
     out = {**current(), **{k: v for k, v in values.items() if k in DEFAULTS}}
     root = Path(str(out["acq_root"])).expanduser().resolve()
-    if not (root / "log").is_dir():
+    # Checked only when changed: a machine without the DAQ (a Mac) can still
+    # save its other settings.
+    if str(root) != str(config.ACQ_ROOT) and not (root / "log").is_dir():
         raise ValueError(f"{root} has no log/ folder: not an acquisition tree")
     out["acq_root"] = str(root)
     out["rcc_host"] = str(out["rcc_host"]).strip()
@@ -73,6 +77,12 @@ def validate(values: dict) -> dict:
     if not 1 <= poll <= 60:
         raise ValueError("ask the run control every 1 to 60 seconds")
     out["rcc_port"], out["rcc_poll"] = port, poll
+    folder = str(out.get("config_dir") or "").strip()
+    if folder:
+        folder = str(Path(folder).expanduser().resolve())
+        if not Path(folder).is_dir():
+            raise ValueError(f"{folder} is not a folder on this machine")
+    out["config_dir"] = folder
     return out
 
 
@@ -87,10 +97,11 @@ def apply(values: dict) -> None:
     config.RCC_HOST = values["rcc_host"]
     config.RCC_PORT = int(values["rcc_port"])
     config.RCC_POLL = float(values["rcc_poll"])
+    config.CONFIG_DIR = values.get("config_dir", "") or ""
 
 
 #: What each experiment remembers (everything but the folder itself).
-PER_EXPERIMENT = ("rcc_host", "rcc_port", "rcc_poll")
+PER_EXPERIMENT = ("rcc_host", "rcc_port", "rcc_poll", "config_dir")
 
 
 def _read() -> dict:
