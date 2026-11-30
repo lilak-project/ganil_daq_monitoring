@@ -15,9 +15,15 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pidfile="$here/.ganil_daq_monitoring.pid"
 logfile="$here/ganil_daq_monitoring.server.log"
 
-if [[ -f "$pidfile" ]] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-  echo "Already running as PID $(cat "$pidfile"). Stop it with ./stop_server.sh first." >&2
-  exit 1
+if [[ -f "$pidfile" ]]; then
+  old="$(cat "$pidfile")"
+  # Only a plain process number in range is ever passed to kill (see stop_server.sh);
+  # anything else is not a running server, so the check is skipped.
+  case "$old" in ''|*[!0-9]*) old="" ;; esac
+  if [ -n "$old" ] && [ "$old" -gt 1 ] && [ "$old" -lt 2147483648 ] && kill -0 "$old" 2>/dev/null; then
+    echo "Already running as PID $old. Stop it with ./stop_server.sh first." >&2
+    exit 1
+  fi
 fi
 
 if [[ ! -d "$here/frontend/dist" ]]; then
