@@ -480,15 +480,50 @@ def _get(path: str, limit: int = 4_000_000):
 
 
 def _put(path: str, data: bytes, like) -> None:
+    """Write a configuration file -- whole or not at all: on this machine into a
+    temporary file beside it, then renamed over it (a reader never sees half a
+    file), mode kept; else into the container."""
+    import os
+
     folder = _host_folder()
     if folder and path.startswith(folder.rstrip("/") + "/"):
+        tmp = f"{path}.ganil-tmp"
         try:
-            with open(path, "wb") as handle:
+            with open(tmp, "wb") as handle:
                 handle.write(data)
+            try:
+                os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+            except FileNotFoundError:
+                pass                                 # a new file (Export)
+            os.replace(tmp, path)
         except OSError as err:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
             raise RCCError(f"could not write {path}: {err}") from err
         return
     _docker_put(path, data, like)
+
+
+def writes_blocked(now: dict | None = None) -> str | None:
+    """Why an ECC configuration file must not be written now: the run control (or
+    the ECC) is in a transition -- an Init or ECC init reading these very files."""
+    now = now or watch.last()
+    if not now.get("reachable"):
+        return None
+    if (now.get("state") or {}).get("transition"):
+        return "the run control is in a transition (Init?): wait until it is done"
+    for e in now.get("equipment") or []:
+        if e.get("type") in ("eccore", "ecc") and (e.get("state") or {}).get("transition"):
+            return "the ECC is in a transition (ECC init?): wait until it is done"
+    return None
+
+
+def _guard_write() -> None:
+    why = writes_blocked()
+    if why:
+        raise RCCError(why)
 
 
 def _config_base() -> str:
@@ -634,6 +669,7 @@ def ecc_save(step: str, name: str, sha: str, edits: list[dict], who: str) -> dic
     overridden first), or when a value is outside its range. The previous file
     is kept in DATA_DIR/xcfg-backups first; every save is audited.
     """
+    _guard_write()
     import hashlib
     from xml.sax.saxutils import escape as xml_escape
     from . import xcfg
@@ -760,6 +796,7 @@ def _note_in_use_change(path: str, backup, who: str) -> bool:
 
 def revert_in_use(who: str) -> dict:
     """Put back the files the ECC runs with (the copies kept before the first save)."""
+    _guard_write()
     from pathlib import Path
 
     state = in_use_changed()
@@ -984,6 +1021,7 @@ def _write_xcfg(path: str, data: bytes, like, new: bytes, who: str, what: str) -
 def ecc_edit(step: str, name: str, sha: str, op: str, args: dict, who: str) -> dict:
     """One structural change, at once (not batched like values): `op` is override,
     new, delete, rename, paste, include or import; `args` its keys and fields."""
+    _guard_write()
     import hashlib
     from . import xcfg
 
@@ -1056,6 +1094,7 @@ def ecc_copy(step: str, name: str, keys: list) -> dict:
 
 def ecc_export(step: str, name: str, keys: list, file: str, who: str) -> dict:
     """Export: an object as a new file of configurefiles/ (never over another)."""
+    _guard_write()
     import re
     from . import xcfg
 
@@ -1080,6 +1119,7 @@ def ecc_export(step: str, name: str, keys: list, file: str, who: str) -> dict:
 def ecc_undo(step: str, name: str, sha: str, who: str) -> dict:
     """Undo: the file put back as it was before its last change from this page --
     only while nobody has changed it since."""
+    _guard_write()
     import hashlib
     from pathlib import Path
 

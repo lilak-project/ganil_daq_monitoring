@@ -92,7 +92,119 @@ def test_start_note():
     assert last["note"] == "saved first\ntyped" and last["at"] < time.time() - 1
 
 
+def test_review_round():
+    """lilak portal review 2026-12-03: A1 a stop refused is tried again, A2 a timer never
+    stops another run, A3 lengths are finite and bounded, repeat checked."""
+    server = fake_rcc.serve(16917)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        rcc.config.RCC_PORT = 16917
+        fake_rcc.STATE.update(sm=2, ecc=None, run=300)
+        w = rcc.watch
+        # A3
+        for bad in (float("nan"), float("inf"), -5, 0, 10 ** 9, "x"):
+            try:
+                timed.start(bad, "t")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"length {bad!r} taken")
+        for rep in ([1, 2], {"count": -1}, {"count": 1.5}, {"gap": float("inf")}, {"count": True}):
+            try:
+                timed.start(60, "t", repeat=rep)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"repeat {rep!r} taken")
+        assert code() == READY and timed.view() is None              # nothing started by a refused call
+        # A2: the run's number is kept; another run going is never stopped
+        timed.start(60, "t")
+        assert timed.load()["run"] == 300
+        fake_rcc.STATE["run"] = 301                                   # someone else's run now
+        s = timed.load(); s["deadline"] = time.time() - 1; timed._save(s)
+        timed.tick(w.read())
+        assert code() == RUNNING and timed.view() is None              # dropped, not stopped
+        assert "dropped" in rcc.audit()[0]["reply"]
+        w.command("stop", "t")
+        # A1: a stop that fails keeps the timer, and is tried again
+        fake_rcc.STATE["run"] = 302
+        timed.start(60, "t")
+        real = w.command
+        w.command = lambda verb, who, note="": {"ok": False, "blocked": True, "reply": "in a transition", "rcc": w.last()}
+        s = timed.load(); s["deadline"] = time.time() - 1; timed._save(s)
+        timed.tick(w.read())
+        timed.tick(w.read())
+        assert timed.load()["tries"] == 2 and code() == RUNNING
+        assert any("stop not done (try 1)" in e["reply"] for e in rcc.audit(20))
+        w.command = real
+        timed.tick(w.read())                                          # the next one goes through
+        assert code() == READY and timed.view() is None
+        # set_remaining checks too
+        timed.start(60, "t")
+        for bad in (float("nan"), float("inf")):
+            try:
+                timed.set_remaining(bad, "t")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("time left taken")
+        timed.set_remaining(0, "t")
+        assert code() == READY
+    finally:
+        rcc.config.RCC_PORT = 16916
+        server.shutdown()
+
+
+def test_guards():
+    """A4: no xcfg write during a transition; no moving the experiment under a run or a timer."""
+    from app import settings
+    rcc.watch._last = {"reachable": True, "state": {"code": 2, "transition": 1},
+                       "equipment": [{"name": "ECC", "type": "eccore", "state": {"code": 2, "transition": 0}}]}
+    assert "transition" in rcc.writes_blocked()
+    try:
+        rcc.ecc_undo("configure", "x", "y", "t")
+    except rcc.RCCError as err:
+        assert "transition" in str(err)
+    else:
+        raise AssertionError("written in a transition")
+    rcc.watch._last["state"]["transition"] = 0
+    rcc.watch._last["equipment"][0]["state"]["transition"] = 1
+    assert "ECC" in rcc.writes_blocked()
+    rcc.watch._last["equipment"][0]["state"]["transition"] = 0
+    assert rcc.writes_blocked() is None
+    cur = settings.current()
+    settings.guard({"rcc_port": cur["rcc_port"], "rcc_poll": 9}, running=True, timed=False)   # no change: fine
+    for running, timed_ in ((True, False), (False, True)):
+        try:
+            settings.guard({"rcc_port": int(cur["rcc_port"]) + 1}, running=running, timed=timed_)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("port changed under a run")
+    settings.guard({"rcc_port": int(cur["rcc_port"]) + 1}, running=False, timed=False)
+
+
+def test_put_whole():
+    """A4: a configuration file on this machine is replaced whole (temp file, rename), mode kept."""
+    import os
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "configure-T.xcfg")
+    open(path, "wb").write(b"old")
+    os.chmod(path, 0o640)
+    before = rcc.config.CONFIG_DIR
+    rcc.config.CONFIG_DIR = folder
+    try:
+        rcc._put(path, b"new contents", None)
+        assert open(path, "rb").read() == b"new contents" and os.stat(path).st_mode & 0o777 == 0o640
+        assert os.listdir(folder) == ["configure-T.xcfg"]                # no temp file left
+    finally:
+        rcc.config.CONFIG_DIR = before
+
+
 if __name__ == "__main__":
     test_timed()
     test_start_note()
+    test_review_round()
+    test_guards()
+    test_put_whole()
     print("ok")

@@ -165,6 +165,38 @@ def load() -> None:
         log.warning("ignoring %s: %s", _file(), err)
 
 
+#: What a run depends on: not changed under a run going or a timer waiting.
+RUN_BOUND = ("acq_root", "rcc_host", "rcc_port")
+
+
+def guard(values: dict, running: bool, timed: bool) -> None:
+    """PermissionError when `values` would move the experiment or the run control
+    while a run goes or a timer waits (the timer would then stop -- or keep
+    watching -- the wrong one)."""
+    if not (running or timed):
+        return
+    now = current()
+    changing = []
+    for k in RUN_BOUND:
+        if k not in values:
+            continue
+        new, old = values[k], now[k]
+        if k == "acq_root":
+            new, old = str(Path(str(new)).expanduser().resolve()), str(Path(str(old)).resolve())
+        elif k == "rcc_port":
+            try:
+                new = int(new)
+            except (TypeError, ValueError):
+                continue                             # validate() says what is wrong with it
+        else:
+            new = str(new).strip()
+        if new != old:
+            changing.append(k)
+    if changing:
+        why = "a run is going" if running else "a timed run is set"
+        raise PermissionError(f"{', '.join(changing)}: not changed while {why} (Stop it, or cancel the timer, first)")
+
+
 def save(values: dict) -> tuple[dict, list[str]]:
     """Validate, remember under its experiment, apply. Returns the values and the names that changed."""
     before = current()

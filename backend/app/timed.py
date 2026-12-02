@@ -25,6 +25,10 @@ import time
 from . import config
 
 GAP = 30.0
+#: The longest timed run and gap taken (a week; a day): anything past is a typo, and inf / NaN
+#: would make /api/status unanswerable (JSON has neither).
+MAX_SECONDS = 7 * 24 * 3600.0
+MAX_GAP = 24 * 3600.0
 RUNNING, PAUSED = 3, 4
 _lock = threading.RLock()
 
@@ -62,17 +66,31 @@ def view() -> dict | None:
     return out
 
 
+def _seconds(value, low: float, high: float, what: str) -> float:
+    import math
+
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what}: not a number") from None
+    if not math.isfinite(x) or not low <= x <= high:
+        raise ValueError(f"{what}: {low:g} to {high:g} seconds")
+    return x
+
+
 def start(seconds: float, who: str, note: str = "", repeat: dict | None = None) -> dict:
     """Start a run that stops itself after `seconds` (or put a timer on the run going).
     `repeat`: {"gap": seconds (default 30), "count": more runs (None: until cancelled)}."""
     from .rcc import watch
 
-    seconds = float(seconds)
-    if seconds <= 0:
-        raise ValueError("a timed run needs a length above zero")
+    seconds = _seconds(seconds, 1.0, MAX_SECONDS, "length")
     if repeat is not None:
+        if not isinstance(repeat, dict):
+            raise ValueError("repeat: {gap, count}")
         count = repeat.get("count")
-        repeat = {"gap": max(0.0, float(repeat.get("gap", GAP))), "count": None if count is None else int(count)}
+        if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
+            raise ValueError("repeat.count: a whole number, 0 or more (null: until cancelled)")
+        repeat = {"gap": _seconds(repeat.get("gap", GAP), 0.0, MAX_GAP, "repeat.gap"), "count": count}
     with _lock:
         code = (watch.last().get("state") or {}).get("code")
         if code in (RUNNING, PAUSED):
@@ -81,7 +99,10 @@ def start(seconds: float, who: str, note: str = "", repeat: dict | None = None) 
         else:
             result = watch.command("start", who, note)
         if result["ok"]:
-            _save({"seconds": seconds, "who": who, "since": time.time(), "deadline": time.time() + seconds, "repeat": repeat})
+            # The run it times, by number: a timer never stops another run.
+            run = (result.get("rcc") or watch.last()).get("run_number")
+            _save({"seconds": seconds, "who": who, "since": time.time(), "deadline": time.time() + seconds,
+                   "repeat": repeat, "run": run})
         return {**result, "timed": view()}
 
 
@@ -91,9 +112,10 @@ def set_remaining(seconds: float, who: str) -> dict | None:
         state = load()
         if not state.get("deadline"):
             raise LookupError("no timed run going")
-        state["deadline"] = time.time() + float(seconds)
+        seconds = _seconds(seconds, -MAX_SECONDS, MAX_SECONDS, "time left")
+        state["deadline"] = time.time() + seconds
         _save(state)
-        watch_record(who, f"timer: stops in {max(0.0, float(seconds)):.0f} s")
+        watch_record(who, f"timer: stops in {max(0.0, seconds):.0f} s")
     tick()
     return view()
 
@@ -142,12 +164,24 @@ def tick(snap: dict | None = None) -> None:
             if code not in (RUNNING, PAUSED) and now - state.get("since", 0) > 10:
                 _save({})                            # stopped some other way: the timer goes with it
                 return
+            run = snap.get("run_number")
+            if code in (RUNNING, PAUSED) and state.get("run") is not None and run is not None and run != state["run"]:
+                _save({})                            # another run is going: never stop that one
+                watch_record("timer", f"timer dropped: it was for run {state['run']}, run {run} is going")
+                return
             if now < state["deadline"] or code not in (RUNNING, PAUSED):
                 return
             result = watch.command("stop", "timer")
+            if not result["ok"]:
+                # Refused (a transition) or failed (the SOAP call): kept, tried again next tick.
+                tries = state.get("tries", 0) + 1
+                _save({**state, "tries": tries})
+                if tries in (1, 10) or tries % 100 == 0:
+                    watch_record("timer", f"stop not done (try {tries}), trying again: {result.get('reply')}")
+                return
             repeat = state.get("repeat")
-            if result["ok"] and repeat and repeat.get("count") != 0:
-                _save({**state, "deadline": None, "next_start_at": now + repeat["gap"]})
+            if repeat and repeat.get("count") != 0:
+                _save({**state, "deadline": None, "tries": 0, "next_start_at": now + repeat["gap"]})
             else:
                 _save({})
             return
@@ -157,7 +191,8 @@ def tick(snap: dict | None = None) -> None:
             if repeat.get("count") is not None:
                 repeat["count"] -= 1
             if result["ok"]:
-                _save({**state, "next_start_at": None, "since": time.time(), "deadline": time.time() + state["seconds"], "repeat": repeat})
+                _save({**state, "next_start_at": None, "since": time.time(), "deadline": time.time() + state["seconds"],
+                       "repeat": repeat, "run": (result.get("rcc") or {}).get("run_number")})
             else:
                 _save({})                            # refused or failed: nothing more starts on its own
 

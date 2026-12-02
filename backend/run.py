@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Start the GANIL DAQ control server.
 
-    python run.py                     # listen on the LAN, port 8008
+    python run.py                     # this machine only, port 8008
     python run.py --port 8009
-    python run.py --host 127.0.0.1    # this machine only
+    python run.py --host 0.0.0.0      # the LAN too -- see below
     python run.py --reload            # development
 
-It reads the run-control logs under /data1 and nothing else. It never enters the
-DAQ container and never writes to the acquisition tree.
+Not read-only: it sends the run control its commands (Init, Start, Stop,
+storage, over SOAP), writes the ECC configuration files, and puts an aws_shell
+wrapper in the experiment folder. Behind the portal, the portal decides who may
+control; started on its own, whoever reaches the port may -- so it listens on
+this machine only unless told otherwise.
 """
 
 from __future__ import annotations
@@ -24,8 +27,8 @@ from app.net import browser_url, lan_addresses
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="GANIL DAQ control server")
-    parser.add_argument("--host", default="0.0.0.0",
-                        help="0.0.0.0 lets other PCs on the LAN connect")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="127.0.0.1: this machine only (default); 0.0.0.0 lets anyone on the LAN control the DAQ")
     parser.add_argument("--port", type=int, default=8008)
     parser.add_argument("--reload", action="store_true", help="restart on code changes")
     args = parser.parse_args()

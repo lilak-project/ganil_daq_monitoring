@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Start the GANIL DAQ control service in the background.
 #
-#   ./start_server.sh                 port 8008
+#   ./start_server.sh                 this machine only, port 8008
 #   ./start_server.sh --port 8009
+#   ./start_server.sh --host 0.0.0.0  the LAN too: anyone reaching it can control the DAQ
 #
-# Read-only: it follows the run-control logs the DAQ writes under /data1 and
-# has no path into the acquisition at all. Starting or stopping it cannot
-# affect a run in progress.
+# Not read-only: it sends the run control its commands (SOAP), writes the ECC
+# configuration files and an aws_shell wrapper in the experiment folder.
+# Starting or stopping the service itself does not touch a run in progress.
 #
 # Any option is passed straight through to backend/run.py.
 set -euo pipefail

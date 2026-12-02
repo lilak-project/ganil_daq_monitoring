@@ -223,6 +223,11 @@ async def read_settings() -> dict:
 
 @app.put("/api/settings", tags=["control"], summary="Save and apply at once")
 async def write_settings(body: dict, request: Request) -> dict:
+    code = ((rcc.watch.last().get("state") or {}).get("code"))
+    try:
+        settings.guard(body, code in (rcc.RUNNING, rcc.PAUSED), bool(timed.load()))
+    except PermissionError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
     try:
         values, changed = await run_in_threadpool(settings.save, body)
     except (ValueError, TypeError) as err:
