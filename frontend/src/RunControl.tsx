@@ -23,6 +23,8 @@ export type Rcc = {
   blocked?: Record<string, string | null>
   /** The note waiting for the next run, however that run is started. */
   next_note?: { note: string; who: string; at: number } | null
+  /** Files of the ECC set in use saved while it is initialized: not applied until the next Init. */
+  in_use_changed?: { files: Record<string, { backup: string }>; at: number; who: string } | null
   /** The latest run's note (GUI or this page), for "Previous note". */
   last_note?: string
   /** A timed run: seconds left; next_in when the next run starts on its own (API only for now). */
@@ -62,19 +64,21 @@ export function RunControl({
   processes,
   container,
   onOpenConfig,
+  compact,
 }: {
   rcc: Rcc | null
   control: boolean
   /** The DAQ's processes as the host sees them, drawn under the equipment. */
   processes: { label: string; on: boolean; tone: Tone; title: string }[]
   container: string
-  /** Opens the Configuration tab. */
-  onOpenConfig: () => void
+  /** Opens a configuration tab: the RCC's (.rcc.xml) or the ECC's (.xcfg). */
+  onOpenConfig: (which: "rcc" | "ecc") => void
+  /** Logs enlarged: the keys, the note and one line of answer only. */
+  compact?: boolean
 }) {
   const [pending, setPending] = useState<string | null>(null)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
-  /** The next run's note being typed; saved, it waits on the server for the next
-   *  run however that run is started (the GUI, a script, Start here). */
+  /** The note being typed: sent with the next Start pressed here, then cleared. */
   const [note, setNote] = useState("")
   /** Run length in minutes: empty is a run with no end. */
   const [minutes, setMinutes] = useState("")
@@ -124,7 +128,6 @@ export function RunControl({
         body: JSON.stringify({ note: text }),
       })
       const data = await answer.json().catch(() => ({}))
-      if (answer.ok) setNote("")
       setSaid(answer.ok ? { ok: true, text: text ? "note saved for the next run" : "note withdrawn" } : { ok: false, text: `note: ${data.detail ?? answer.statusText}` })
     } catch (err) {
       setSaid({ ok: false, text: `note: ${String(err)}` })
@@ -214,6 +217,25 @@ export function RunControl({
           </span>
         </div>
       ) : null}
+      {/* The note goes with the next Start pressed here, and the box empties. */}
+      {control ? (
+        <span className="gn-noterow">
+          <input
+            className="neon-input gn-note-input"
+            placeholder="Note for the next run — goes with Start"
+            value={note}
+            maxLength={2000}
+            onChange={(e) => setNote(e.currentTarget.value)}
+          />
+          <span title={rcc?.last_note || "no run has a note yet"}>
+            <Command small disabled={!rcc?.last_note || !!pending} onRun={() => setNote(rcc?.last_note ?? "")}>
+              Previous note
+            </Command>
+          </span>
+        </span>
+      ) : null}
+      {/* The configuration in use changed on disk: the ECC still runs with the old one. */}
+      {rcc?.in_use_changed ? <InUseChanged control={control} /> : null}
       {/* Why the run cannot start (or stop) now: one fixed line, empty when it can (rule 5). */}
       {control ? (
         <span className="gn-why tone-text-warn" title={runWhy ?? undefined}>
@@ -258,16 +280,18 @@ export function RunControl({
         <span className="tabular">Stops in {clock(left)}</span>
       ) : null}
       {/* The configuration loaded; the Configuration tab lays it out. */}
-      <button type="button" className="gn-config" title="Open in the Configuration tab" onClick={onOpenConfig} disabled={!rcc?.config_file}>
+      {compact ? null : <>
+      <button type="button" className="gn-config" title="Open in the RCC config tab" onClick={() => onOpenConfig("rcc")} disabled={!rcc?.config_file}>
         <span className="faint">configuration </span>
         {rcc?.config_file ? rcc.config_file.split("/").pop() : "—"}
         <span className="faint">{rcc?.config_file ? `  ${rcc.config_file.slice(0, rcc.config_file.lastIndexOf("/") + 1)}` : ""}</span>
       </button>
-      <button type="button" className="gn-config" title="Open in the Configuration tab" onClick={onOpenConfig} disabled={!rcc?.ecc_config?.configure}>
+      <button type="button" className="gn-config" title="Open in the ECC config tab" onClick={() => onOpenConfig("ecc")} disabled={!rcc?.ecc_config?.configure}>
         <span className="faint">ECC </span>
         {rcc?.ecc_config?.configure ? `configure-${rcc.ecc_config.configure}.xcfg` : "—"}
         <span className="faint">{rcc?.ecc_config?.describe ? `  · describe-${rcc.ecc_config.describe}.xcfg` : ""}</span>
       </button>
+      </>}
       <div className="gn-stack gn-tight">
         {/* One line always (rule 5): unreachable, the last command's answer, or what the state allows. */}
         <NoticeLine tone={!rcc?.reachable ? "alarm" : said && !said.ok ? "warn" : null}>
@@ -277,45 +301,20 @@ export function RunControl({
               ? said.text
               : `${rcc.experiment ?? ""} · monitoring ${rcc.monitoring ? "on" : "off"}${state?.transition ? " · in transition" : ""}${state?.error ? ` · error ${state.error}` : ""}`}
         </NoticeLine>
-        {/* The next run's note: saved on the server, given to the next run however it starts. */}
-        {control ? (
-          <span className="gn-noterow">
-            <input
-              className="neon-input gn-note-input"
-              placeholder="Note for the next run — kept for it however it is started (GUI, script, here)"
-              value={note}
-              maxLength={2000}
-              onChange={(e) => setNote(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && note.trim() && !pending) void saveNote(note)
-              }}
-            />
-            <Command small disabled={!note.trim() || !!pending} onRun={() => void saveNote(note)}>
-              Save note
-            </Command>
-            <span title={rcc?.last_note || "no run has a note yet"}>
-              <Command small disabled={!rcc?.last_note || !!pending} onRun={() => setNote(rcc?.last_note ?? "")}>
-                Previous note
-              </Command>
-            </span>
+        {/* A note left for the next run through the API (PUT api/rcc/next-note): shown only while one waits. */}
+        {rcc?.next_note && !compact ? (
+          <span className="gn-nextnote" title={`by ${rcc.next_note.who}`}>
+            next run's note: <b>{rcc.next_note.note}</b>
+            {control ? (
+              <button type="button" className="gn-linkbtn" onClick={() => void saveNote("")}>
+                withdraw
+              </button>
+            ) : null}
           </span>
         ) : null}
-        <span className={`gn-nextnote${rcc?.next_note ? "" : " faint"}`} title={rcc?.next_note ? `by ${rcc.next_note.who}` : undefined}>
-          {rcc?.next_note ? (
-            <>
-              next run's note: <b>{rcc.next_note.note}</b>
-              {control ? (
-                <button type="button" className="gn-linkbtn" onClick={() => void saveNote("")}>
-                  withdraw
-                </button>
-              ) : null}
-            </>
-          ) : (
-            "no note waiting for the next run"
-          )}
-        </span>
         {/* A storage actor that is not writing is yellow, in words too: a run
             taken with storage off keeps nothing, and that is worth seeing. */}
+        {compact ? null : <>
         <ul className="neon-flags">
           {(rcc?.equipment ?? []).map((item) => {
             const off = item.type === "storage" && !item.storage_on
@@ -336,7 +335,36 @@ export function RunControl({
           Processes in {container}
         </div>
         <Flags items={processes} />
+        </>}
       </div>
     </Panel>
+  )
+}
+
+/** "Configuration changed · Init to apply", and a key putting back the files in use. Shared with the Configuration tab. */
+export function InUseChanged({ control }: { control: boolean }) {
+  const [said, setSaid] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const revert = async () => {
+    setBusy(true)
+    try {
+      const answer = await fetch("api/xcfg/revert", { method: "POST" })
+      const data = await answer.json().catch(() => ({}))
+      setSaid(answer.ok ? null : `revert: ${data.detail ?? answer.statusText}`)
+    } catch (err) {
+      setSaid(`revert: ${String(err)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <span className="gn-noterow tone-text-warn gn-inuse">
+      {said ?? "ECC configuration changed · Init to apply"}
+      {control ? (
+        <Command small disabled={busy} onRun={() => void revert()}>
+          {busy ? "…" : "Revert to in-use"}
+        </Command>
+      ) : null}
+    </span>
   )
 }

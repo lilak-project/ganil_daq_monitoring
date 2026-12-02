@@ -74,10 +74,14 @@ def gates(now: dict) -> dict:
     `Watch.command` (refused, 409), so a stale page cannot get round it:
 
     * broken up (OFFLINE / IDLE): Init only -- no Breakup, no ECC keys, no
-      storage, no Start or Stop;
+      Start or Stop;
     * the ECC alone broken up: ECC init only;
-    * initialized: Breakup, ECC breakup, storage and Start -- not Init or
-      ECC init; Start and storage only when READY;
+    * initialized: Breakup, ECC breakup and Start -- not Init or ECC init;
+      Start only when READY;
+    * storage on / off: whatever the setup (broken up or not), the one that
+      would change something -- on while a storage is off, off while one is on
+      -- and never while a run goes or the RCC is in a transition (Init,
+      Breakup, Stop not finished);
     * a run going (RUNNING / PAUSED): Stop only;
     * in a transition: nothing; an error: Breakup and ECC breakup only.
     """
@@ -95,9 +99,18 @@ def gates(now: dict) -> dict:
     ecc_broken_up = not broken_up and ecc_code in (OFFLINE, IDLE)
     erring = bool(st["error"]) or code == ERROR
 
+    storages = [e for e in now.get("equipment") or [] if e.get("type") == "storage"]
+
     def why(verb: str) -> str | None:
         if verb == "stop":
             return "no run is going"
+        if verb in ("storage-on", "storage-off"):
+            if not storages:
+                return "no storage actor answers"
+            want = verb == "storage-on"
+            if all(bool(e.get("storage_on")) == want for e in storages):
+                return f"storage is already {'on' if want else 'off'}"
+            return None
         if broken_up:
             return None if verb == "init" else "broken up: Init first"
         if ecc_broken_up:
@@ -108,7 +121,7 @@ def gates(now: dict) -> dict:
             return "the ECC is initialized"
         if erring and verb not in IN_ERROR_OK:
             return "the run control reports an error: Breakup"
-        if verb in ("start", "storage-on", "storage-off") and code != READY:
+        if verb == "start" and code != READY:
             return f"not READY ({st['name']})"
         return None
 
@@ -224,7 +237,12 @@ class Watch:
             snap = {"reachable": False, "error": str(err), "at": time.time()}
         snap["blocked"] = gates(snap)
         with self._lock:
+            before = self._last
             self._last = snap
+        # An Init seen (by whoever): the ECC now runs with the files as they are.
+        if before and before.get("reachable") and snap.get("reachable") and not _ecc_initialized(before) \
+                and _ecc_initialized(snap) and in_use_changed():
+            _set_in_use_changed(None)
         return snap
 
     def command(self, verb: str, who: str, note: str = "") -> dict:
@@ -425,11 +443,18 @@ def ecc_file(step: str, name: str) -> dict:
 
 
 def _host_folder() -> str | None:
-    """Settings' configurefiles/ folder on this machine, when one is set."""
+    """The configurefiles/ folder on this machine: the one Settings names, else
+    DAQHOME/configurefiles beside the experiments (tmux_ganil's folder, mounted
+    into the container) when it is there -- read directly, no `docker cp`."""
     import os
 
+    from .logs import _daqhome
+
     folder = config.CONFIG_DIR
-    return folder if folder and os.path.isdir(folder) else None
+    if folder:
+        return folder if os.path.isdir(folder) else None
+    auto = str(_daqhome() / "configurefiles")
+    return auto if os.path.isdir(auto) else None
 
 
 def _get(path: str, limit: int = 4_000_000):
@@ -524,11 +549,16 @@ def config_files() -> dict:
     try:
         with subprocess.Popen(["docker", "cp", f"{config.CONTAINER_NAME}:{base}", "-"],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            # The whole folder comes through the pipe: a big one (an experiment folder
+            # with a core dump in it) must not hold a docker cp open for minutes.
+            killer = threading.Timer(30, proc.kill)
+            killer.start()
             with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
                 for member in archive:
                     if member.isfile():
                         rel = member.name.split("/", 1)[1] if "/" in member.name else member.name
                         files.append({"path": rel, "size": member.size, "mtime": member.mtime})
+            killer.cancel()
             proc.wait(timeout=60)
     except (OSError, subprocess.SubprocessError, tarfile.TarError) as err:
         raise RCCError(f"could not list {base} in {config.CONTAINER_NAME}: {err}") from err
@@ -561,7 +591,7 @@ def ecc_tree(step: str, name: str, keys: list[tuple[str, str]]) -> dict:
     cached = _trees.get((step, name))
     if cached is None or time.time() - cached[0] > 60:
         found = ecc_file(step, name)
-        cached = (time.time(), (found["path"], xcfg.parse(found["text"].encode()), found["sha"]))
+        cached = (time.time(), (found["path"], xcfg.parse(found["text"].encode(), _include_loader(found["path"])), found["sha"]))
         _trees[(step, name)] = cached
     path, root, sha = cached[1]
     return {"path": path, "sha": sha, "root": root.name + (f"[{root.index}]" if root.index else ""),
@@ -615,29 +645,51 @@ def ecc_save(step: str, name: str, sha: str, edits: list[dict], who: str) -> dic
         raise RCCError("the file changed since it was opened (someone saved it); reopen it and edit again")
     root = xcfg.parse(data)
     splices = []
+    later = []                                   # override / unset: applied one by one afterwards
     for edit in edits:
         keys = [tuple(k) for k in edit["keys"]]
-        value = str(edit["value"]).strip()
+        op = edit.get("op", "set")
+        value = "" if op == "unset" else str(edit["value"]).strip()
         hit = xcfg._config(root, keys)
         label = ".".join(f"{n}[{i}]" if i else n for n, i in keys)
         if hit is None:
             raise ValueError(f"{label}: not in the file")
+        if op in ("override", "unset"):
+            node = hit[0]
+            if op == "override" and not xcfg.in_range(value, xcfg.parse_range(node.attrs.get("range"))):
+                raise ValueError(f"{label}: {value!r} is outside {node.attrs.get('range')}")
+            later.append((op, keys, value, label, node.value))
+            continue
+        if op != "set":
+            raise ValueError(f"{label}: no such edit {op!r}")
         node, level = hit
         if level != 0 or node.is_object or node.span is None:
             raise ValueError(f"{label}: not a value of its own (override it first)")
         if not xcfg.in_range(value, xcfg.parse_range(node.attrs.get("range"))):
             raise ValueError(f"{label}: {value!r} is outside {node.attrs.get('range')}")
         splices.append((node.span, xml_escape(value).encode(), label, node.value, value))
-    if not splices:
+    if not splices and not later:
         raise ValueError("nothing to save")
     new = data
     for (start, end), text, *_ in sorted(splices, key=lambda x: x[0][0], reverse=True):
         new = new[:start] + text + new[end:]
+    # Each added or taken-out value re-reads the file it changes, so several in one
+    # object (or in objects still to be made) land where they belong.
+    for op, keys, value, label, old in later:
+        try:
+            new = xcfg.override(new, keys, value) if op == "override" else xcfg.unset(new, keys)
+        except ValueError as err:
+            raise ValueError(f"{label}: {err}") from err
+        splices.append((None, None, label, old, value if op == "override" else "(default)"))
     xcfg.parse(new)                              # still a file CompoundConfig can read
     backups = config.DATA_DIR / "xcfg-backups"
     backups.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = backups / f"{path.rsplit('/', 1)[-1]}.{stamp}"
+    n = 1
+    while backup.exists():                       # two saves in one second keep both copies
+        backup = backups / f"{path.rsplit('/', 1)[-1]}.{stamp}-{n}"
+        n += 1
     backup.write_bytes(data)
     _put(path, new, like)
     check, _ = _get(path)
@@ -646,7 +698,85 @@ def ecc_save(step: str, name: str, sha: str, edits: list[dict], who: str) -> dic
     _trees.pop((step, name), None)
     changes = ", ".join(f"{label}: {old} -> {value}" for _, _, label, old, value in splices)
     record(who, "xcfg-save", True, f"{path}: {changes} (backup {backup.name})")
-    return {"path": path, "sha": hashlib.sha256(new).hexdigest(), "backup": str(backup), "changed": len(splices)}
+    in_use = _note_in_use_change(path, backup, who)
+    _undo.setdefault(path, []).append((str(backup), hashlib.sha256(new).hexdigest()))
+    return {"path": path, "sha": hashlib.sha256(new).hexdigest(), "backup": str(backup), "changed": len(splices),
+            "in_use": in_use}
+
+
+# --- the configuration in use, changed on disk ---------------------------------
+# The ECC reads its .xcfg files at Init. A file of the set in use saved while the
+# ECC is initialized is therefore not what it runs with until the next Init: kept
+# in DATA_DIR/in_use_changed.json with the copy it runs with (the backup taken
+# before the first such save), so the page can say "Init to apply" and put it back.
+
+def _changed_file():
+    return config.DATA_DIR / "in_use_changed.json"
+
+
+def in_use_changed() -> dict | None:
+    try:
+        return json.loads(_changed_file().read_text(encoding="utf-8")) or None
+    except (OSError, ValueError):
+        return None
+
+
+def _set_in_use_changed(value: dict | None) -> None:
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if value:
+        _changed_file().write_text(json.dumps(value), encoding="utf-8")
+    else:
+        _changed_file().unlink(missing_ok=True)
+
+
+def _ecc_initialized(now: dict) -> bool:
+    if not now.get("reachable") or not now.get("equipment"):
+        return False
+    return now["state"]["code"] not in (OFFLINE, IDLE) and _gate_state("ecc-init", now) not in (OFFLINE, IDLE, -1)
+
+
+def _in_use_paths(now: dict) -> set[str]:
+    """The files of the ECC set in use (describe, prepare -- or the configure file it reads -- configure)."""
+    paths = set()
+    for step, name in (now.get("ecc_config") or {}).items():
+        try:
+            paths.add(ecc_file(step, name)["path"])
+        except (RCCError, ValueError):
+            pass
+    return paths
+
+
+def _note_in_use_change(path: str, backup, who: str) -> bool:
+    """After a save: True when it changed a file the initialized ECC runs with."""
+    now = watch.last()
+    if not _ecc_initialized(now) or path not in _in_use_paths(now):
+        return False
+    state = in_use_changed() or {"files": {}}
+    state["files"].setdefault(path, {"backup": str(backup)})       # the first backup is the copy in use
+    state.update(at=time.time(), who=who)
+    _set_in_use_changed(state)
+    return True
+
+
+def revert_in_use(who: str) -> dict:
+    """Put back the files the ECC runs with (the copies kept before the first save)."""
+    from pathlib import Path
+
+    state = in_use_changed()
+    if not state:
+        raise RCCError("nothing to put back: the configuration in use was not changed")
+    done = []
+    for path, item in state["files"].items():
+        data = Path(item["backup"]).read_bytes()
+        _, like = _get(path)
+        _put(path, data, like)
+        if _get(path)[0] != data:
+            raise RCCError(f"{path}: what was written does not read back the same")
+        done.append(path.rsplit("/", 1)[-1])
+    _trees.clear()
+    _set_in_use_changed(None)
+    record(who, "xcfg-revert", True, "put back as in use: " + ", ".join(done))
+    return {"reverted": done}
 
 
 def _ecc(now: dict) -> str:
@@ -708,7 +838,15 @@ def config_text() -> dict:
     path = watch.last().get("config_file") or call("rccGetExperimentCfgFile")["value"]
     if not path:
         raise RCCError("the run control has no configuration loaded")
-    text = _docker_read(path)
+    # The experiment folder is mounted from this machine: read it here when it is
+    # (…/<experiment>/x.rcc.xml in the container, ACQ_ROOT/../x.rcc.xml here).
+    import posixpath
+
+    host = config.ACQ_ROOT.parent / posixpath.basename(path)
+    if posixpath.basename(posixpath.dirname(path)) == config.ACQ_ROOT.parent.name and host.is_file():
+        text = host.read_text(encoding="utf-8", errors="replace")
+    else:
+        text = _docker_read(path)
     return {"path": path, "container": config.CONTAINER_NAME, "text": text, **parse_config(text)}
 
 
@@ -761,3 +899,218 @@ def audit(limit: int = 50) -> list[dict]:
 
 
 watch = Watch()
+
+
+# --- the editor's favourites -------------------------------------------------------
+# Values starred in the .xcfg editor, shared by everyone (DATA_DIR/xcfg_favorites.json),
+# by step: {"configure": [[["Node", "CoBo"], ["Instance", "*"], ["readoutDepth", ""]], ...]}.
+# A path, not a file: the same values are starred in every configure file.
+
+def xcfg_favorites() -> dict:
+    try:
+        return json.loads((config.DATA_DIR / "xcfg_favorites.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def set_xcfg_favorite(step: str, keys, on: bool) -> dict:
+    if step not in ("describe", "prepare", "configure", "file"):
+        raise ValueError("not an ECC step")
+    if not isinstance(keys, list) or not keys or not all(
+            isinstance(k, list) and len(k) == 2 and all(isinstance(x, str) for x in k) for k in keys):
+        raise ValueError("keys: a list of [name, index]")
+    with _fav_lock:                               # two stars pressed at once both stay
+        favs = xcfg_favorites()
+        mine = [k for k in favs.get(step, []) if k != keys]
+        if on:
+            mine.append(keys)
+        favs[step] = mine[-500:]
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = config.DATA_DIR / "xcfg_favorites.json.tmp"
+        tmp.write_text(json.dumps(favs), encoding="utf-8")
+        tmp.replace(config.DATA_DIR / "xcfg_favorites.json")
+        return favs
+
+
+_fav_lock = threading.Lock()
+
+
+# --- edit step 2: structure (cconfiged's New / Override / Rename / Delete / Copy-Paste /
+# Include / Import / Export), the inheritance menus, and Undo ------------------------
+
+def _include_loader(path: str):
+    """Reads an `include`d file relative to the including one (Document::parseInclude)."""
+    import posixpath
+
+    def load(url: str):
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), url))
+        data, _ = _get(target)
+        return data, _include_loader(target)
+    return load
+
+
+#: What Undo puts back, per file: (the copy before, the sha the change left), newest last.
+_undo: dict[str, list[tuple[str, str]]] = {}
+
+
+def _write_xcfg(path: str, data: bytes, like, new: bytes, who: str, what: str) -> dict:
+    """One change to an .xcfg: still a file CompoundConfig reads, the previous one
+    backed up, written, read back, noted for Undo and for "Init to apply", audited."""
+    import hashlib
+    from . import xcfg
+
+    xcfg.parse(new)
+    backups = config.DATA_DIR / "xcfg-backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = backups / f"{path.rsplit('/', 1)[-1]}.{stamp}"
+    n = 1
+    while backup.exists():
+        backup = backups / f"{path.rsplit('/', 1)[-1]}.{stamp}-{n}"
+        n += 1
+    backup.write_bytes(data)
+    _put(path, new, like)
+    if _get(path)[0] != new:
+        raise RCCError(f"{path}: what was written does not read back the same; the previous file is {backup}")
+    sha = hashlib.sha256(new).hexdigest()
+    _undo.setdefault(path, []).append((str(backup), sha))
+    del _undo[path][:-50]
+    _trees.clear()
+    record(who, "xcfg-edit", True, f"{path}: {what} (backup {backup.name})")
+    in_use = _note_in_use_change(path, backup, who)
+    return {"path": path, "sha": sha, "backup": str(backup), "in_use": in_use}
+
+
+def ecc_edit(step: str, name: str, sha: str, op: str, args: dict, who: str) -> dict:
+    """One structural change, at once (not batched like values): `op` is override,
+    new, delete, rename, paste, include or import; `args` its keys and fields."""
+    import hashlib
+    from . import xcfg
+
+    found = ecc_file(step, name)
+    path = found["path"]
+    data, like = _get(path)
+    if hashlib.sha256(data).hexdigest() != sha:
+        raise RCCError("the file changed since it was opened (someone saved it); reopen it and try again")
+    keys = [tuple(k) for k in args.get("keys") or []]
+    label = ".".join(f"{n}[{i}]" if i else n for n, i in keys) or "(top)"
+    if args.get("file"):
+        # A file picked from configurefiles/ (relative to it), written relative to this
+        # file, as an include is read (Document::toContextRelativeUrl).
+        import posixpath
+        target = _resolve_rel(_config_base() + "/x", str(args["file"]))
+        args = {**args, "url": posixpath.relpath(target, posixpath.dirname(path))}
+    if op == "override":
+        new = xcfg.override(data, keys)
+        what = f"override {label}"
+    elif op == "new":
+        new = xcfg.new(data, keys, str(args.get("name", "")), str(args.get("index", "")), str(args.get("kind", "")),
+                       str(args.get("value", "")))
+        what = f"new {label}.{args.get('name')}{'[' + str(args.get('index')) + ']' if args.get('index') else ''}"
+    elif op == "delete":
+        new = data
+        for k in args.get("many") or [args.get("keys")]:
+            new = xcfg.delete(new, [tuple(x) for x in k])
+        what = f"delete {label}" + (f" (+{len(args['many']) - 1})" if args.get("many") and len(args["many"]) > 1 else "")
+    elif op == "rename":
+        new = xcfg.rename(data, keys, str(args.get("name", "")), str(args.get("index", "")))
+        what = f"rename {label} -> {args.get('name')}[{args.get('index')}]"
+    elif op == "paste":
+        new = xcfg.paste(data, keys, str(args.get("text", "")), args.get("name") or None,
+                         None if args.get("index") is None else str(args.get("index")))
+        what = f"paste into {label}"
+    elif op == "include":
+        url = str(args.get("url", "")).strip()
+        if url:
+            _get(_resolve_rel(path, url))            # the file must be there
+        new = xcfg.include(data, keys, url)
+        what = f"include {url} at {label}"
+    elif op == "import":
+        other, _ = _get(_resolve_rel(path, str(args.get("url", ""))))
+        new = xcfg.import_(data, keys, other)
+        what = f"import {args.get('url')} into {label}"
+    else:
+        raise ValueError(f"no such edit {op!r}")
+    return _write_xcfg(path, data, like, new, who, what)
+
+
+def _resolve_rel(path: str, url: str) -> str:
+    import posixpath
+
+    if not url or "\x00" in url:
+        raise ValueError("no file given")
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(path), url))
+    base = _config_base()
+    if not target.startswith(base.rstrip("/") + "/"):
+        raise ValueError(f"{url}: not a file of {base}")
+    return target
+
+
+def ecc_copy(step: str, name: str, keys: list) -> dict:
+    """Copy: the element as text, for Paste (kept in the page)."""
+    from . import xcfg
+
+    data, _ = _get(ecc_file(step, name)["path"])
+    return {"text": xcfg.fragment(data, [tuple(k) for k in keys])}
+
+
+def ecc_export(step: str, name: str, keys: list, file: str, who: str) -> dict:
+    """Export: an object as a new file of configurefiles/ (never over another)."""
+    import re
+    from . import xcfg
+
+    if not re.fullmatch(r"[\w.+-]+\.xcfg", file or ""):
+        raise ValueError("a file name ending in .xcfg, no folders")
+    path = ecc_file(step, name)["path"]
+    data, like = _get(path)
+    target = _resolve_rel(path, file)
+    try:
+        _get(target)
+    except RCCError:
+        pass
+    else:
+        raise ValueError(f"{file} is already there")
+    out = xcfg.export(data, [tuple(k) for k in keys])
+    _put(target, out, like)
+    _listing.clear()
+    record(who, "xcfg-export", True, f"{target} from {path}")
+    return {"path": target}
+
+
+def ecc_undo(step: str, name: str, sha: str, who: str) -> dict:
+    """Undo: the file put back as it was before its last change from this page --
+    only while nobody has changed it since."""
+    import hashlib
+    from pathlib import Path
+
+    path = ecc_file(step, name)["path"]
+    data, like = _get(path)
+    stack = _undo.get(path) or []
+    if not stack:
+        raise RCCError("nothing to undo here")
+    backup, after = stack[-1]
+    if hashlib.sha256(data).hexdigest() != after or sha != after:
+        raise RCCError("the file changed since that change; not undone")
+    before = Path(backup).read_bytes()
+    _put(path, before, like)
+    stack.pop()
+    _trees.clear()
+    record(who, "xcfg-undo", True, f"{path}: back to {Path(backup).name}")
+    # Back to the copy the ECC runs with: no longer "Init to apply" for this file.
+    state = in_use_changed()
+    if state and path in state["files"] and Path(state["files"][path]["backup"]).read_bytes() == before:
+        del state["files"][path]
+        _set_in_use_changed(state if state["files"] else None)
+    return {"path": path, "sha": hashlib.sha256(before).hexdigest(), "left": len(stack)}
+
+
+def ecc_relations(step: str, name: str, keys: list) -> dict:
+    """cconfiged's inheritance menus for one item: where it comes from (Inherits /
+    Overrides), what takes it (Inherited by / Overridden by), and the file it is in."""
+    from . import xcfg
+
+    ecc_tree(step, name, [])
+    _, (path, root, _) = _trees[(step, name)]
+    out = xcfg.relations(root, [tuple(k) for k in keys])
+    out["defined_in"] = path
+    return out

@@ -86,8 +86,40 @@ def validate(values: dict) -> dict:
     return out
 
 
+#: The aws_shell wrapper (tools/aws_shell) that keeps the NARVAL_AWS_SHELL
+#: window in acquisition/log/aws_shell.log (logs.py, tab "AWS shell").
+AWS_WRAPPER = Path(__file__).resolve().parents[2] / "tools" / "aws_shell"
+AWS_MARK = b"ganil_daq_monitoring: aws_shell wrapper"
+
+
+def install_aws_wrapper(root: Path) -> str:
+    """Put the wrapper in the experiment folder (the acquisition tree's parent),
+    where acq_start.pl's xterm finds it first. Never over a file that is not
+    ours; ours is brought up to date. Says what it did."""
+    folder = root.parent
+    target = folder / "aws_shell"
+    try:
+        if not (root / "log").is_dir():
+            return f"{folder}: no acquisition/log here, not an experiment folder"
+        new = AWS_WRAPPER.read_bytes()
+        if target.exists():
+            old = target.read_bytes()
+            if old == new:
+                return f"{target}: in place"
+            if AWS_MARK not in old:
+                return f"{target}: another file of that name is there; left alone"
+        target.write_bytes(new)
+        target.chmod(0o755)
+        log.info("aws_shell wrapper put in %s", target)
+        return f"{target}: put in (the AWS shell window is logged from the next DAQ start)"
+    except OSError as err:
+        log.warning("aws_shell wrapper not put in %s: %s", target, err)
+        return f"{target}: {err}"
+
+
 def apply(values: dict) -> None:
     root = Path(values["acq_root"])
+    install_aws_wrapper(root)
     config.ACQ_ROOT = root
     config.LOG_DIR = root / "log"
     config.RUN_DIR = root / "run"
@@ -124,6 +156,7 @@ def load() -> None:
     """At start-up: the experiment in use, with its own settings, over the environment's values."""
     data = _read()
     if not data["acq_root"]:
+        install_aws_wrapper(config.ACQ_ROOT)          # the environment's experiment
         return
     try:
         apply(validate({**DEFAULTS, **data["experiments"].get(data["acq_root"], {}), "acq_root": data["acq_root"]}))

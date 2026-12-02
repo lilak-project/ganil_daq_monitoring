@@ -1,0 +1,17 @@
+#!/bin/bash
+# ganil_daq_monitoring: aws_shell wrapper (tools/aws_shell; put in each experiment folder by the service)
+# NARVAL's aws_shell, its window also kept in acquisition/log/aws_shell.log
+# (ganil_daq_monitoring shows it, tab "AWS shell").
+#
+# acq_start.pl starts aws_shell in an xterm from this experiment folder, and that
+# window's PATH begins with ".", so this file is found before the real one. It runs
+# the real aws_shell under `script` (a terminal of its own, so nothing changes for
+# aws_shell) and appends what the window shows to the log. Without a terminal or a
+# writable log it simply runs the real one.
+REAL=${AWS_SHELL_REAL:-/opt/ganildaq/20160112/narval_v201603-17-centos67/narval-1.14/last/rev-1.14.3/x86_64/bin/aws_shell}
+here=$(cd "$(dirname "$0")" && pwd)
+LOG=${AWS_SHELL_LOG:-$here/acquisition/log/aws_shell.log}
+if [ -t 1 ] && command -v script >/dev/null 2>&1 && touch "$LOG" 2>/dev/null; then
+  exec env SHELL=/bin/sh script -q -a -f -e -c "SHELL=$(printf %q "${SHELL:-/bin/sh}") exec $(printf '%q ' "$REAL" "$@")" "$LOG"
+fi
+exec "$REAL" "$@"

@@ -10,9 +10,13 @@ What the DAQ's windows print, as far as it reaches a file:
 * `ecc` -- getEccSoapServer.log, the tmux pane running the ECC server (tee'd
   into DAQHOME, two folders above the experiment: …/get/).
 * `narval` -- NARVAL's naming / central / PolyORB logs (start_ACQ writes them).
-
-The NARVAL aws_shell window and the start_ACQ pane print to their terminal
-only; nothing of theirs is on disk to show.
+* `aws` -- the NARVAL_AWS_SHELL window: an `aws_shell` wrapper in the
+  experiment folder (first on that window's PATH) runs the real one under
+  `script`, which keeps the window in acquisition/log/aws_shell.log.
+* `acq` -- the tmux pane start_ACQ runs in: tmux_ganil pipes it
+  (`tmux pipe-pane`) into DAQHOME/start_ACQ.log.
+The last two are a terminal's raw output: colour codes and carriage returns
+are taken out, and a line is an entry (they carry no stamps).
 
 Text logs are cut into entries the same way: a line with a `(HH:MM:SS - date)`
 stamp opens one, lines without go under it (a note, a stack trace). Only the
@@ -31,12 +35,18 @@ from . import config
 TAIL = 768 * 1024
 
 
-def _ecc_log() -> Path:
-    env = os.environ.get("GANIL_ECC_LOG")
+def _daqhome() -> Path:
+    """DAQHOME, where tmux_ganil runs: …/<disk>/ganacq_manip/<experiment>/acquisition → …/<disk>/get."""
+    env = os.environ.get("GANIL_DAQHOME")
     if env:
         return Path(env)
-    # …/<disk>/ganacq_manip/<experiment>/acquisition → …/<disk>/get/getEccSoapServer.log
-    return config.ACQ_ROOT.parents[2] / "get" / "getEccSoapServer.log"
+    parents = config.ACQ_ROOT.parents
+    return parents[2] / "get" if len(parents) > 2 else config.ACQ_ROOT / "get"
+
+
+def _ecc_log() -> Path:
+    env = os.environ.get("GANIL_ECC_LOG")
+    return Path(env) if env else _daqhome() / "getEccSoapServer.log"
 
 
 def sources() -> dict[str, dict]:
@@ -47,6 +57,8 @@ def sources() -> dict[str, dict]:
         "gui": {"label": "RC GUI", "files": [log / "rcc_gui.txt"]},
         "ecc": {"label": "ECC server", "files": [_ecc_log()]},
         "narval": {"label": "NARVAL", "files": [log / f"n_{n}.{e}" for n in ("naming", "central", "polyorb") for e in ("log", "err")]},
+        "aws": {"label": "AWS shell", "files": [log / "aws_shell.log"], "terminal": True},
+        "acq": {"label": "start_ACQ", "files": [_daqhome() / "start_ACQ.log"], "terminal": True},
     }
 
 
@@ -62,6 +74,19 @@ def _tail(path: Path, size: int = TAIL) -> tuple[str, bool]:
 
 #: `(HH:MM:SS - DD/MM/YY[YY]) LEVEL - logger - message`; the ECC server writes no logger.
 STAMP = re.compile(r"^\((\d\d:\d\d:\d\d) - (\d\d)/(\d\d)/(\d{2,4})\) (\w+) - (?:([\w.\[\]]+) - )?(.*)$")
+
+
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean_terminal(text: str) -> str:
+    """A terminal's raw output as the lines it showed: no colour or cursor codes,
+    and a line rewritten with carriage returns kept as it was left."""
+    out = []
+    for line in ANSI.sub("", text.replace("\r\n", "\n")).split("\n"):
+        parts = [p for p in line.split("\r") if p]
+        out.append(parts[-1] if parts else "")
+    return "\n".join(out)
 
 
 def parse_text(text: str, cut: bool) -> list[dict]:
@@ -133,6 +158,8 @@ def read(key: str, limit: int = 500) -> dict:
             continue
         files.append({"path": str(path), "exists": True, "size": st.st_size, "modified": st.st_mtime})
         text, cut = _tail(path)
+        if source.get("terminal"):
+            text = clean_terminal(text)
         found = parse_xml(text) if source.get("xml") else parse_text(text, cut)
         for e in found:
             e["file"] = path.name

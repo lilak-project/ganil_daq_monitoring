@@ -53,7 +53,8 @@ def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
         return "rccResponseString", f"{ok}<ns:value>/home/cens-alpha-00/ganacq_manip/fake/configurefiles/fake.rcc.xml</ns:value>"
     if op in ("rccGetECCoreConfigID", "rccECCoreGetConfigIDs"):
         one = '<ConfigId><SubConfigId type="describe">fake-Production</SubConfigId><SubConfigId type="prepare">{0}</SubConfigId><SubConfigId type="configure">{0}</SubConfigId></ConfigId>'
-        text = one.format("MeshPulser") if op == "rccGetECCoreConfigID" else "<ConfigIdSet>" + one.format("AllOff") + one.format("MeshPulser") + "</ConfigIdSet>"
+        sel = STATE.get("ecc_cfg", "MeshPulser")
+        text = one.format(sel) if op == "rccGetECCoreConfigID" else "<ConfigIdSet>" + one.format("AllOff") + one.format(sel) + "</ConfigIdSet>"
         return "rccResponseString", f"{ok}<ns:value>{escape(text)}</ns:value>"
     if op == "rccGetMonitoringState":
         return "rccResponseBool", f"{ok}<ns:value>true</ns:value>"

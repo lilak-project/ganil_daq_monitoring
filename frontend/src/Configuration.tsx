@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import { Table } from "@mantine/core"
 import { Command, Facts, NoticeLine, Panel } from "@neon"
 
+import { InUseChanged } from "./RunControl"
 import { XcfgTree } from "./XcfgTree"
 
 type Parameter = { name: string; value?: string; type?: string; permission?: string; dynamic?: string }
@@ -41,8 +42,14 @@ export function Configuration({
   eccConfig,
   eccChoices,
   control,
+  inUseChanged,
+  part,
 }: {
+  /** Which half: the RCC's own configuration (.rcc.xml), or the ECC's (.xcfg). */
+  part: "rcc" | "ecc"
   path: string | null
+  /** A file of the ECC set in use was saved while initialized: Init to apply. */
+  inUseChanged?: boolean
   /** Editing is for a controller. */
   control: boolean
   eccConfig: Record<string, string> | null
@@ -56,8 +63,15 @@ export function Configuration({
   const [fileError, setFileError] = useState<string | null>(null)
   /** The file as cconfiged shows it (defaults applied), or as written. */
   const [fileView, setFileView] = useState<"tree" | "text">("tree")
-  const openFile = async (step: string, name: string) => {
+  /** What is being read, shown while it comes; and where the answer is, so a press brings it into view. */
+  const [reading, setReading] = useState<string | null>(null)
+  /** The ECC's other configuration sets, folded away until asked for: the selected one is what matters. */
+  const [showSets, setShowSets] = useState(false)
+  const answerRef = useRef<HTMLDivElement>(null)
+  const openFile = async (step: string, name: string, show = false) => {
     setFileError(null)
+    setReading(step === "file" ? name : `${step}-${name}.xcfg`)
+    if (show) answerRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
     try {
       const answer = await fetch(`api/rcc/ecc-file?step=${encodeURIComponent(step)}&name=${encodeURIComponent(name)}`)
       const data = await answer.json()
@@ -66,12 +80,14 @@ export function Configuration({
     } catch (err) {
       setFile(null)
       setFileError(String(err instanceof Error ? err.message : err))
+    } finally {
+      setReading(null)
     }
   }
   // The selected ECC configure file opens by itself, and again when the selection changes.
   useEffect(() => {
-    if (eccConfig?.configure) void openFile("configure", eccConfig.configure)
-  }, [eccConfig?.configure])
+    if (part === "ecc" && eccConfig?.configure) void openFile("configure", eccConfig.configure)
+  }, [eccConfig?.configure, part])
   // Every file of configurefiles/: listed on opening the tab, read when pressed.
   const [files, setFiles] = useState<{ base: string; files: Listed[]; where?: string } | null>(null)
   const [filesError, setFilesError] = useState<string | null>(null)
@@ -88,8 +104,8 @@ export function Configuration({
     }
   }
   useEffect(() => {
-    void listFiles()
-  }, [path])
+    if (part === "ecc") void listFiles()
+  }, [path, part])
   /** Any file of configurefiles/: an .xcfg opens as cconfiged's tree, the rest as text. */
   const openAny = async (rel: string) => {
     if (rel.endsWith(".xcfg")) {
@@ -97,6 +113,7 @@ export function Configuration({
       return openFile("file", rel)
     }
     setFileError(null)
+    setReading(rel)
     try {
       const answer = await fetch(`api/rcc/config-file?name=${encodeURIComponent(rel)}`)
       const data = await answer.json()
@@ -106,11 +123,15 @@ export function Configuration({
     } catch (err) {
       setFile(null)
       setFileError(String(err instanceof Error ? err.message : err))
+    } finally {
+      setReading(null)
     }
   }
   const shown = (files?.files ?? []).filter((f) => !filter || f.path.toLowerCase().includes(filter.toLowerCase()))
   const STEPS = ["describe", "prepare", "configure"]
   const same = (a: Record<string, string>, b: Record<string, string> | null) => !!b && STEPS.every((k) => a[k] === b[k])
+  const sets = eccChoices.length ? eccChoices : eccConfig ? [eccConfig] : []
+  const others = sets.filter((set) => !same(set, eccConfig))
 
   const load = async () => {
     setError(null)
@@ -125,8 +146,8 @@ export function Configuration({
   }
   // Read again whenever the run control loads another file.
   useEffect(() => {
-    void load()
-  }, [path])
+    if (part === "rcc") void load()
+  }, [path, part])
 
   const toggle = (name: string) =>
     setOpen((now) => {
@@ -139,6 +160,8 @@ export function Configuration({
 
   return (
     <div className="gn-stack">
+      {part === "rcc" ? (
+      <>
       <Panel
         title="Loaded configuration"
         actions={
@@ -160,9 +183,47 @@ export function Configuration({
           // What the .rcc.xml file says, which is not always what is selected now (ECC configuration, below).
           <Facts items={Object.entries(ecc.ecc_configs).map(([step, name]) => [`ECC ${step} · in this file`, <b key={step}>{name}</b>])} />
         ) : null}
+        {/* The file as written, under its summary. */}
+        {raw && config ? <pre className="gn-raw">{config.text}</pre> : null}
+      </Panel>
+      </>
+      ) : null}
+
+      {part === "ecc" ? (
+      <>
+
+      {/* The ECC's own configuration (.xcfg): the set the run control has selected, the other sets
+          folded away. A press reads the file below; nothing is sent to the run control. */}
+      <Panel
+        title="ECC configuration"
+        actions={
+          others.length ? (
+            <button type="button" className="neon-theme" onClick={() => setShowSets((v) => !v)}>
+              {showSets ? "Selected only ▴" : `Other sets (${others.length}) ▾`}
+            </button>
+          ) : null
+        }
+      >
+        <div className="gn-sub">Pressing a file opens it to read. Nothing is sent to the run control: the set in use is chosen in the RCC GUI.</div>
+        {inUseChanged ? <InUseChanged control={control} /> : null}
+        <div className="gn-ecc">
+          {(showSets ? sets : sets.filter((set) => same(set, eccConfig))).map((set, i) => (
+            <div key={i} className={`gn-eccset${same(set, eccConfig) ? " on" : ""}`}>
+              <span className="gn-eccmark">{same(set, eccConfig) ? "selected" : ""}</span>
+              {STEPS.map((step) =>
+                set[step] ? (
+                  <Command key={step} small on={file?.step === step && file?.name === set[step]} onRun={() => void openFile(step, set[step], true)}>
+                    <span className="faint">{step} </span>
+                    {set[step]}
+                  </Command>
+                ) : null,
+              )}
+            </div>
+          ))}
+        </div>
       </Panel>
 
-      {/* Every file of the experiment's configurefiles/, to read any of them. */}
+      {/* Every file of the experiment's configurefiles/. */}
       <Panel
         title={`Configuration files${files ? ` · ${files.files.length}` : ""}`}
         actions={
@@ -192,50 +253,34 @@ export function Configuration({
         </div>
       </Panel>
 
-      {/* The ECC's own configuration (.xcfg): the set the run control has selected, the sets the
-          ECC offers, and the file picked -- the selected configure file unless another is pressed. */}
-      <Panel title={file?.step === "file" ? `File · ${file.name}` : "ECC configuration"}>
-        <div className="gn-ecc">
-          {(eccChoices.length ? eccChoices : eccConfig ? [eccConfig] : []).map((set, i) => (
-            <div key={i} className={`gn-eccset${same(set, eccConfig) ? " on" : ""}`}>
-              <span className="gn-eccmark">{same(set, eccConfig) ? "selected" : ""}</span>
-              {STEPS.map((step) =>
-                set[step] ? (
-                  <Command key={step} small on={file?.step === step && file?.name === set[step]} onRun={() => void openFile(step, set[step])}>
-                    <span className="faint">{step} </span>
-                    {set[step]}
-                  </Command>
-                ) : null,
-              )}
-            </div>
-          ))}
-        </div>
-        <NoticeLine tone={fileError ? "warn" : null}>{fileError ?? (file ? file.path : "Press a configuration, or a file in the list above, to read it.")}</NoticeLine>
-        {file && !file.name.endsWith(".xcfg") ? (
-          file.binary ? (
-            <span className="faint">A binary file ({humanBytes(file.size ?? 0)}): not shown.</span>
-          ) : (
-            <pre className="gn-raw">{file.text}</pre>
-          )
-        ) : file ? (
-          <>
-            <span className="gn-tags">
-              <Command small on={fileView === "tree"} onRun={() => setFileView("tree")}>
-                Tree (as cconfiged)
-              </Command>
-              <Command small on={fileView === "text"} onRun={() => setFileView("text")}>
-                File as written
-              </Command>
-            </span>
-            {fileView === "tree" ? <XcfgTree step={file.step} name={file.name} control={control} /> : <pre className="gn-raw">{file.text}</pre>}
-          </>
-        ) : null}
-      </Panel>
-
-      {raw && config ? (
-        <Panel title="Raw XML">
-          <pre className="gn-raw">{config.text}</pre>
+      {/* The file opened -- from the list, an ECC set, or Raw XML -- right under the list. */}
+      <div ref={answerRef} className="gn-anchor" />
+      {file || reading || fileError ? (
+        <Panel title={file ? `File · ${file.name}` : "File"}>
+          <NoticeLine tone={fileError ? "warn" : null}>{reading ? `reading ${reading}…` : fileError ?? file?.path}</NoticeLine>
+          {/* An ECC set's file (step describe/prepare/configure) is always an .xcfg; a listed file by its name. */}
+          {file && file.step === "file" && !file.name.endsWith(".xcfg") ? (
+            file.binary ? (
+              <span className="faint">A binary file ({humanBytes(file.size ?? 0)}): not shown.</span>
+            ) : (
+              <pre className="gn-raw">{file.text}</pre>
+            )
+          ) : file ? (
+            <>
+              <span className="gn-tags">
+                <Command small on={fileView === "tree"} onRun={() => setFileView("tree")}>
+                  Tree (as cconfiged)
+                </Command>
+                <Command small on={fileView === "text"} onRun={() => setFileView("text")}>
+                  File as written
+                </Command>
+              </span>
+              {fileView === "tree" ? <XcfgTree step={file.step} name={file.name} control={control} /> : <pre className="gn-raw">{file.text}</pre>}
+            </>
+          ) : null}
         </Panel>
+      ) : null}
+      </>
       ) : null}
 
       {config ? (

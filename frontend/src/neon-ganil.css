@@ -118,3 +118,157 @@
 .gn-log td:nth-child(2) { width: 50px; }
 .gn-logwho { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .gn-logmore { margin: 4px 0 8px; white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: var(--neon-fs-small); }
+/* Logs enlarged: the panels above shrink to their keys, the logs take the rest (well over half). */
+.gn-logsbig .gn-run .gn-note, .gn-logsbig .gn-note { height: auto; max-height: 1.5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 2px 10px; }
+.gn-logsbig > .neon-panel.fill { flex: 1 1 60%; min-height: 50vh; }
+.gn-anchor { scroll-margin-top: 64px; }
+/* The scrolling boxes of the Configuration tab (file list, file text, xcfg tree) keep a margin on the left. */
+.gn-cfglist, .gn-raw, .gn-tree { padding-left: 12px; }
+.gn-cfgfile { padding-left: 0; }
+/* "ECC configuration changed · Init to apply": short, in the warning colour. */
+.gn-inuse { font-size: var(--neon-fs-small); }
+/* The Configure tab: the editor takes the screen. */
+.gn-configure .gn-tree { max-height: calc(100vh - 230px); }
+.gn-unset { margin: 0 6px 0 0; text-decoration: none; }
+/* The .xcfg editor (XcfgTree): the objects level by level across the top (Finder's
+   columns), the picked object's values below, full width. */
+.gn-xc { display: flex; flex-direction: column; height: 66vh; min-height: 420px; font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs); }
+.gn-xc-cols { display: flex; height: 100%; overflow-x: auto; }
+.gn-xc-col { flex: 0 0 170px; overflow-y: auto; border-right: 1px solid var(--neon-line); }
+.gn-xc-item { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; width: 100%; height: 30px; padding: 0 10px; border-bottom: 1px solid var(--neon-line); cursor: pointer; user-select: none; white-space: nowrap; }
+.gn-xc-item:hover { background: var(--neon-raise); }
+.gn-xc-item.on { background: var(--neon-accent); color: var(--neon-bg, #fff); font-weight: 700; }
+.gn-xc-item.on .faint { color: inherit; opacity: 0.8; }
+.gn-xc-fav { color: var(--neon-accent); }
+.gn-xc-vals { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.gn-xc-vals .gn-xc-row:nth-child(odd):not(.gn-xc-head) { background: color-mix(in srgb, var(--neon-raise) 60%, transparent); }
+.gn-xc-row { display: grid; grid-template-columns: minmax(220px, 320px) 240px 70px minmax(120px, 1fr) 64px; align-items: center; height: 36px; border-bottom: 1px solid var(--neon-line); white-space: nowrap; }
+.gn-xc-row > span { height: 100%; display: flex; align-items: center; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--neon-line); }
+.gn-xc-row > span:last-child { border-right: none; justify-content: flex-end; gap: 6px; }
+.gn-xc-head { position: sticky; top: 0; height: 30px; background: var(--neon-panel); color: var(--neon-dim); z-index: 1; }
+.gn-xc-name { user-select: none; gap: 6px; }
+.gn-xc-dim { color: var(--neon-dim); }
+.gn-xc-field { padding: 0 4px !important; }
+.gn-xv { width: 100%; height: 28px; box-sizing: border-box; padding: 0 8px; font: inherit; text-align: left; }
+.gn-xv[readonly] { border-color: transparent; background: transparent; }
+.gn-xv-select { width: 100%; }
+.gn-xv-select .mantine-Input-input { height: 28px; min-height: 28px; font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs); cursor: pointer; user-select: none; caret-color: transparent; }
+.gn-xv-select .mantine-Input-input::selection { background: transparent; }
+.mantine-Select-option[data-checked] { background: color-mix(in srgb, var(--neon-accent) 22%, transparent); font-weight: 700; }
+.gn-xc-row.gn-tree-inh .gn-xv, .gn-xc-row.gn-tree-inh .mantine-Input-input { color: var(--neon-accent); }
+.gn-xc-row.gn-tree-ovr .gn-xv, .gn-xc-row.gn-tree-ovr .mantine-Input-input { color: var(--neon-pink); }
+.gn-xc-dirty .gn-xv, .gn-xc-dirty .mantine-Input-input { font-weight: 700; border-color: var(--neon-accent); }
+.gn-star { all: unset; cursor: pointer; color: var(--neon-dim); width: 24px; height: 28px; line-height: 28px; text-align: center; font-size: 1.15em; flex: none; }
+.gn-star.on { color: var(--neon-accent); }
+.gn-star:disabled { cursor: default; }
+.gn-xc-favs .gn-xc-row { grid-template-columns: minmax(320px, 2fr) 240px 70px minmax(120px, 1fr) 64px; }
+/* The two boxes, a bar between them to share the height (drag). */
+.gn-xc-box { border: 1px solid color-mix(in srgb, var(--neon-dim) 55%, transparent); background: var(--neon-panel); }
+.gn-xc-top { flex: none; min-height: 110px; overflow: hidden; }
+.gn-xc-col { display: flex; flex-direction: column; }
+.gn-xc-colhead { position: sticky; top: 0; z-index: 1; flex: none; height: 26px; line-height: 26px; padding: 0 10px; background: var(--neon-raise); color: var(--neon-dim); border-bottom: 1px solid var(--neon-line); font-size: var(--neon-fs-small); user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gn-xc-head { background: var(--neon-raise) !important; }
+.gn-xc-split { flex: none; height: 14px; cursor: row-resize; display: flex; align-items: center; justify-content: center; touch-action: none; }
+.gn-xc-split > span { width: 56px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--neon-dim) 60%, transparent); }
+.gn-xc-split:hover > span { background: var(--neon-accent); }
+.gn-xc-msg { padding: 10px 12px; }
+.gn-xc-item { flex: none; }
+/* One size for the editor's words; inherited (cyan) values bold too; a star you can see. */
+.gn-xc-colhead { font-size: var(--neon-fs); }
+.gn-xc-row.gn-tree-inh .gn-xc-name, .gn-xc-row.gn-tree-inh .gn-xv, .gn-xc-row.gn-tree-inh .mantine-Input-input { font-weight: 700; }
+.gn-star { width: 30px; height: 30px; line-height: 30px; font-size: 22px; color: color-mix(in srgb, var(--neon-dim) 85%, var(--neon-text, #000)); }
+.gn-star.on { color: var(--neon-accent); }
+/* Colours in the editor (cconfiged's): inherited from a default a deeper cyan, readable on white; not bold. */
+.gn-xc { --gn-inh: color-mix(in srgb, var(--neon-accent) 62%, var(--neon-text)); font-family: var(--mantine-font-family); }
+.gn-xc-item.gn-tree-inh:not(.on), .gn-xc-row.gn-tree-inh .gn-xc-name, .gn-xc-row.gn-tree-inh .gn-xv, .gn-xc-row.gn-tree-inh .mantine-Input-input { color: var(--gn-inh); font-weight: 400; }
+.gn-xv-select .mantine-Input-input { font-family: inherit; }
+.gn-xc-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: var(--neon-fs-small); color: var(--neon-dim); }
+.gn-xc-legend b { font-weight: 600; }
+.gn-xc-legend .inh { color: var(--gn-inh, var(--neon-accent)); }
+.gn-xc-legend .ovr { color: var(--neon-pink); }
+/* The Configure tab: the editor runs to the bottom of the page. */
+.gn-configure { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.gn-configure > .neon-panel { flex: 1 1 auto; min-height: 0; }
+.gn-configure .gn-xtree { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.gn-configure .gn-xc { flex: 1 1 auto; height: auto; min-height: 360px; }
+.gn-star { width: 36px; height: 34px; line-height: 34px; font-size: 30px; }
+/* The star: between the two earlier sizes; a starred one in the neon yellow (the same as storage-off, .gn-sun), glowing. */
+.gn-star { width: 30px; height: 30px; line-height: 30px; font-size: 22px; }
+.gn-star.on { color: #e0a800; text-shadow: 0 0 6px color-mix(in srgb, #e0a800 70%, transparent); }
+:root:not([data-neon-theme="bright"]) .gn-star.on { color: #ffd23f; text-shadow: 0 0 8px color-mix(in srgb, #ffd23f 70%, transparent); }
+.gn-xc-fav { color: #e0a800; }
+:root:not([data-neon-theme="bright"]) .gn-xc-fav { color: #ffd23f; }
+/* A starred one: grey, no glow, no yellow (user's call). */
+.gn-star.on, :root:not([data-neon-theme="bright"]) .gn-star.on { color: var(--neon-dim); text-shadow: none; }
+.gn-xc-fav, :root:not([data-neon-theme="bright"]) .gn-xc-fav { color: inherit; }
+.gn-xc-goto { all: unset; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
+.gn-xc-goto:hover { text-decoration: underline; }
+/* Tighter rows, a smaller star, the headings plain text bold. */
+.gn-star { width: 26px; height: 24px; line-height: 24px; font-size: 18px; }
+.gn-xc-item { height: 26px; }
+.gn-xc-row { height: 30px; }
+.gn-xc-head { height: 28px; }
+.gn-xv, .gn-xv-select .mantine-Input-input { height: 24px; min-height: 24px; }
+.gn-xc-colhead, .gn-xc-head > span { color: var(--neon-text); font-weight: 700; }
+/* One size for every value box: Mantine's Select is drawn at exactly the text field's 24px, inside the row's lines. */
+.gn-xc-field { overflow: hidden; }
+.gn-xv, .gn-xv-select { height: 24px; }
+.gn-xv { border-width: 1px; line-height: 22px; }
+.gn-xv-select { --input-height: 24px; --input-height-xs: 24px; --input-size: 24px; --input-padding-y: 0px; }
+.gn-xv-select .mantine-Input-wrapper { height: 24px; margin: 0; }
+.gn-xv-select .mantine-Input-input { height: 24px !important; min-height: 24px !important; padding-top: 0; padding-bottom: 0; line-height: 22px; border-width: 1px; padding-left: 8px; }
+.gn-xv-select .mantine-Input-section { height: 24px; }
+/* Comment column; a row opened (click a name, range or comment) shows its whole text. */
+.gn-xc-row { grid-template-columns: minmax(200px, 300px) 240px 64px minmax(110px, 0.8fr) minmax(140px, 1.2fr) 64px; }
+.gn-xc-favs .gn-xc-row { grid-template-columns: minmax(300px, 2fr) 240px 64px minmax(110px, 0.8fr) minmax(140px, 1fr) 64px; }
+.gn-xc-cell { cursor: pointer; }
+.gn-xc-row.gn-xc-open { height: auto; min-height: 30px; }
+.gn-xc-row.gn-xc-open > span { height: auto; min-height: 30px; white-space: pre-wrap; word-break: break-word; overflow: visible; align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+.gn-xc-row.gn-xc-open > .gn-xc-field { align-items: center; }
+/* Source (cconfiged's BL) in words; where it comes from under the name when a row is opened. */
+.gn-xc-row { grid-template-columns: minmax(200px, 300px) 240px 64px minmax(110px, 0.8fr) minmax(140px, 1.2fr) 150px; }
+.gn-xc-favs .gn-xc-row { grid-template-columns: minmax(300px, 2fr) 240px 64px minmax(110px, 0.8fr) minmax(140px, 1fr) 150px; }
+.gn-xc-row > span:last-child { justify-content: flex-start; }
+.gn-xc-src { color: var(--neon-dim); }
+.gn-xc-row.gn-tree-inh .gn-xc-src { color: var(--gn-inh); }
+.gn-xc-row.gn-tree-ovr .gn-xc-src { color: var(--neon-pink); }
+.gn-xc-row.gn-xc-open .gn-xc-name { flex-wrap: wrap; }
+.gn-xc-from { flex-basis: 100%; padding-left: 32px; font-size: var(--neon-fs-small); color: var(--neon-dim); }
+/* Find: an object found outlined; one with something found inside, dashed. */
+.gn-xc-item.gn-xc-found { outline: 2px solid var(--neon-pink); outline-offset: -2px; }
+.gn-xc-item.gn-xc-foundin { outline: 1px dashed var(--neon-pink); outline-offset: -2px; }
+.gn-hits { align-items: center; }
+/* An opened row: every cell as tall as the row, so the column lines run through. */
+.gn-xc-row.gn-xc-open { align-items: stretch; }
+.gn-xc-row.gn-xc-open > span { height: auto; align-self: stretch; }
+/* Opened: a one-line cell stays the closed row's height. */
+.gn-xc-row.gn-xc-open > span { padding-top: 4px; padding-bottom: 4px; line-height: 22px; }
+/* The values table in plain text colour (no grey), cyan and pink still telling where a value comes from. */
+.gn-xc-dim, .gn-xc-src { color: var(--neon-text); }
+.gn-xc-row.gn-tree-inh .gn-xc-src { color: var(--gn-inh); }
+.gn-xc-row.gn-tree-ovr .gn-xc-src { color: var(--neon-pink); }
+/* Edit step 2: the ⋯ key on every item, its menu, the forms. */
+.gn-xc-itemend { display: flex; align-items: center; gap: 2px; }
+.gn-ops-key { all: unset; cursor: pointer; width: 22px; height: 20px; line-height: 18px; text-align: center; border-radius: 3px; color: var(--neon-dim); font-weight: 700; }
+.gn-ops-key:hover { background: var(--neon-raise); color: var(--neon-text); }
+.gn-xc-item.on .gn-ops-key { color: inherit; }
+.gn-xc-colhead { display: flex; justify-content: space-between; align-items: center; }
+.gn-ops-backdrop { position: fixed; inset: 0; z-index: 300; }
+.gn-ops-menu { position: fixed; min-width: 260px; max-width: 360px; background: var(--neon-panel); border: 1px solid var(--neon-line); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25); padding: 4px 0; font-size: var(--neon-fs); }
+.gn-ops-title { padding: 4px 12px 6px; color: var(--neon-dim); font-size: var(--neon-fs-small); border-bottom: 1px solid var(--neon-line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gn-ops-item { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 5px 12px; cursor: pointer; }
+.gn-ops-item.sep { border-top: 1px solid var(--neon-line); margin-top: 3px; padding-top: 7px; }
+.gn-ops-item:hover:not(:disabled) { background: color-mix(in srgb, var(--neon-accent) 18%, transparent); }
+.gn-ops-item:disabled { color: var(--neon-dim); cursor: default; }
+.gn-ops-why { font-size: var(--neon-fs-small); color: var(--neon-dim); text-align: right; }
+.gn-ops-form { min-width: 380px; }
+.gn-ops-files { max-height: 320px; }
+.gn-ops-clip { max-height: 160px; }
+.gn-ops-rel { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; }
+.gn-ops-rel .gn-hit { display: block; font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); }
+/* A value's dropdown: one box with its field -- the field framed in the accent while open, the list hanging from it. */
+.gn-xv-select .mantine-Input-input[data-expanded] { border-color: var(--neon-accent); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.gn-xv-drop { border: 1px solid var(--neon-accent) !important; border-top: none !important; border-radius: 0 0 4px 4px !important; box-shadow: 0 8px 18px rgba(0, 0, 0, 0.22) !important; padding: 2px !important; }
+.gn-xc-item.gn-xc-dimmed { opacity: 0.35; }
+.gn-ops-path { font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); }
+.gn-xc-colname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

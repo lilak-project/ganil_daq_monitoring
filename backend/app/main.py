@@ -90,7 +90,8 @@ async def control_gate(request: Request, call_next):
 
 def status_payload() -> dict:
     return {**monitor.snapshot(), "rcc": {**rcc.watch.last(), "next_note": rcc.next_note(),
-                                          "last_note": rcc.last_note(), "timed": timed.view()}}
+                                          "last_note": rcc.last_note(), "timed": timed.view(),
+                                          "in_use_changed": rcc.in_use_changed()}}
 
 
 # The run signal others attach to: GET /api/run, /api/run/link, subscribe, event.
@@ -306,6 +307,84 @@ async def rcc_ecc_save(body: dict, request: Request) -> dict:
     except rcc.RCCError as err:
         rcc.record(who, "xcfg-save", False, str(err))
         raise HTTPException(status_code=409, detail=str(err)) from err
+
+
+@app.post("/api/xcfg/revert", tags=["control"], summary="Put back the ECC files in use (before the edits since the last Init)")
+async def rcc_ecc_revert(request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    try:
+        return await run_in_threadpool(rcc.revert_in_use, caller.get("name") or "standalone")
+    except rcc.RCCError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+
+
+def _who(caller: dict) -> str:
+    return caller.get("name") or "standalone"
+
+
+@app.post("/api/xcfg/edit", tags=["control"], summary="One structural change to an .xcfg (new, override, rename, delete, paste, include, import)")
+async def rcc_ecc_edit(body: dict, request: Request) -> dict:
+    """{step, name (the file), sha (as opened), op, args: {keys, ...}} -- what each op takes is in rcc.ecc_edit."""
+    caller = await run_in_threadpool(access.who, request)
+    try:
+        return await run_in_threadpool(rcc.ecc_edit, str(body.get("step")), str(body.get("name")), str(body.get("sha")),
+                                       str(body.get("op")), body.get("args") or {}, _who(caller))
+    except (TypeError, ValueError) as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except rcc.RCCError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+
+
+@app.get("/api/rcc/ecc-copy", tags=["run"], summary="An element of an .xcfg as text (Copy)")
+async def rcc_ecc_copy(step: str, name: str, path: str) -> dict:
+    import json as _json
+    try:
+        return await run_in_threadpool(rcc.ecc_copy, step, name, _json.loads(path))
+    except (ValueError, rcc.RCCError) as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+
+
+@app.get("/api/rcc/ecc-relations", tags=["run"], summary="Where an item comes from, and what takes it (cconfiged's inheritance menus)")
+async def rcc_ecc_relations(step: str, name: str, path: str) -> dict:
+    import json as _json
+    try:
+        return await run_in_threadpool(rcc.ecc_relations, step, name, _json.loads(path))
+    except (ValueError, rcc.RCCError) as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+
+
+@app.post("/api/xcfg/export", tags=["control"], summary="An object of an .xcfg written as a new file of configurefiles/")
+async def rcc_ecc_export(body: dict, request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    try:
+        return await run_in_threadpool(rcc.ecc_export, str(body.get("step")), str(body.get("name")), body.get("keys") or [],
+                                       str(body.get("file", "")), _who(caller))
+    except (TypeError, ValueError) as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except rcc.RCCError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+
+
+@app.post("/api/xcfg/undo", tags=["control"], summary="Put an .xcfg back as it was before its last change from this page")
+async def rcc_ecc_undo(body: dict, request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    try:
+        return await run_in_threadpool(rcc.ecc_undo, str(body.get("step")), str(body.get("name")), str(body.get("sha")), _who(caller))
+    except rcc.RCCError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+
+
+@app.get("/api/xcfg-favorites", tags=["run"], summary="The .xcfg values starred in the editor, by step")
+async def xcfg_favorites() -> dict:
+    return {"favorites": rcc.xcfg_favorites()}
+
+
+@app.put("/api/xcfg-favorites", tags=["control"], summary="Star or unstar an .xcfg value: {step, keys, on}")
+async def xcfg_favorite(body: dict, request: Request) -> dict:
+    try:
+        return {"favorites": await run_in_threadpool(rcc.set_xcfg_favorite, str(body.get("step")), body.get("keys"), bool(body.get("on")))}
+    except (TypeError, ValueError) as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
 
 
 @app.get("/api/rcc/next-note", tags=["run"], summary="The note waiting for the next run")

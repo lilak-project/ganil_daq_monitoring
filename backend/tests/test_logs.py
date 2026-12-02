@@ -36,7 +36,14 @@ only cobo0-asad0]]></log4j:message>
     assert e["thrown"].startswith("java.lang.X") and e["props"] == {"hostname": "CENS-ALPHA-00"} and e["at"] == 1796211498.428
 
 
+def test_terminal():
+    raw = "Script started on Wed\r\n\x1b[1;32maws>\x1b[0m load\r\nprogress 10%\rprogress 100%\r\n\x1b]0;title\x07done\r\n"
+    assert logs.clean_terminal(raw).split("\n")[:4] == ["Script started on Wed", "aws> load", "progress 100%", "done"]
+    assert [e["text"] for e in logs.parse_text(logs.clean_terminal(raw), cut=False)] == ["Script started on Wed", "aws> load", "progress 100%", "done"]
+
+
 if __name__ == "__main__":
+    test_terminal()
     test_text()
     test_xml()
     print("ok")

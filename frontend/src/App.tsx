@@ -4,6 +4,7 @@ import { RunControl, type Rcc } from "./RunControl"
 import { Settings } from "./Settings"
 import { History } from "./History"
 import { DaqLogs } from "./DaqLogs"
+import { Configure } from "./Configure"
 import { Configuration } from "./Configuration"
 import { humanDuration, humanSize, localTime, type Attempt, type DataFile } from "./lib"
 
@@ -44,6 +45,23 @@ type Mode = "control" | "monitor"
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [attempts, setAttempts] = useState<Attempt[]>([])
+  /** The logs enlarged: the panels above keep their keys and a line or two. Remembered per browser. */
+  const [logsBig, setLogsBig] = useState(() => {
+    try {
+      return localStorage.getItem("ganil-logs-big") === "1"
+    } catch {
+      return false
+    }
+  })
+  const toggleLogs = () =>
+    setLogsBig((now) => {
+      try {
+        localStorage.setItem("ganil-logs-big", now ? "0" : "1")
+      } catch {
+        /* private window: not remembered */
+      }
+      return !now
+    })
   const [orphans, setOrphans] = useState<DataFile[]>([])
   const [runDir, setRunDir] = useState("")
   const [connected, setConnected] = useState(false)
@@ -59,10 +77,33 @@ export default function App() {
     }
   })
   const control = mayControl && chosen === "control"
-  const [tab, setTab] = useState("run")
+  // The tab is in the address (#configure …), so a reload stays on it.
+  const TABS = ["run", "configure", "rcc", "ecc", "history", "settings"]
+  // and in this browser's storage too: the portal reloads the frame without the address's #.
+  const [tab, setTabState] = useState(() => {
+    let h = window.location.hash.slice(1)
+    if (!TABS.includes(h)) {
+      try {
+        h = localStorage.getItem("ganil-tab") ?? ""
+      } catch {
+        h = ""
+      }
+    }
+    return TABS.includes(h) ? h : "run"
+  })
+  const setTab = (t: string) => {
+    setTabState(t)
+    try {
+      history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${t}`)
+      localStorage.setItem("ganil-tab", t)
+    } catch {
+      /* not kept: the page stays on it until reloaded */
+    }
+  }
   const showSettings = control && tab === "settings"
   const showHistory = tab === "history"
-  const showConfig = tab === "config"
+  const showConfig = tab === "rcc" || tab === "ecc"
+  const showConfigure = tab === "configure"
   useEffect(() => {
     const ask = () =>
       fetch("api/me")
@@ -149,11 +190,13 @@ export default function App() {
           <Tabs
             items={[
               { value: "run", label: "Run" },
+              { value: "configure", label: "Configure" },
+              { value: "rcc", label: "RCC config" },
+              { value: "ecc", label: "ECC config" },
               { value: "history", label: "History", state: attempts.length ? `${attempts.length} runs` : undefined },
-              { value: "config", label: "Configuration" },
               ...(control ? [{ value: "settings", label: "Settings" }] : []),
             ]}
-            value={showSettings || showHistory || showConfig ? tab : "run"}
+            value={showSettings || showHistory || showConfig || showConfigure ? tab : "run"}
             onChange={setTab}
           />
           {/* The experiment in use, as a fact (a tag, not a tab): its whole path is in the tooltip and in Settings. */}
@@ -183,7 +226,7 @@ export default function App() {
         </>
       }
     >
-      {showSettings ? <Settings /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} /> : <div className="gn-run">
+      {showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
         {/* One screen: the run now and the run control side by side, the
             runs below them taking whatever height is left. */}
         <div className="gn-top">
@@ -197,6 +240,11 @@ export default function App() {
                 <Tag label="STARTED">
                   <Hold reserve={["8888-88-88 오후 88:88:88", "—"]}>{live ? localTime(live.started) : "—"}</Hold>
                 </Tag>
+                {logsBig ? (
+                  <Tag label="ELAPSED" on={!!live}>
+                    <Hold reserve={["88h 88m", "—"]}>{live ? humanDuration(live.elapsed_s) : "—"}</Hold>
+                  </Tag>
+                ) : null}
               </span>
             }
             actions={
@@ -210,6 +258,7 @@ export default function App() {
             <div className={`gn-note${live?.note ? "" : " faint"}`}>
               {live ? live.note || "started with no note" : `${status?.attempts ?? 0} attempts logged — the next run's note shows here.`}
             </div>
+            {logsBig ? null : <>
             {/* The four numbers a shifter reads from across the room: big, two by two. */}
             {/* What a shifter reads from across the room: the run and how long it has gone, biggest;
                 Elapsed in the accent, the one number that moves every second. */}
@@ -239,6 +288,7 @@ export default function App() {
                     : "No data file — storage is off for this run, or not written yet."}
               </div>
             )}
+            </>}
           </Panel>
 
           {/* ── The run control and the container's processes ─────────────── */}
@@ -252,12 +302,13 @@ export default function App() {
               title: process.running ? `pid ${process.pid}` : "not running",
             }))}
             container={status?.container ?? "the DAQ container"}
-            onOpenConfig={() => setTab("config")}
+            onOpenConfig={(which) => setTab(which)}
+            compact={logsBig}
           />
         </div>
 
         {/* The DAQ's own logs, a tab each (Recent runs moved to History). */}
-        <DaqLogs />
+        <DaqLogs big={logsBig} onBig={toggleLogs} />
 
       </div>}
     </Screen>

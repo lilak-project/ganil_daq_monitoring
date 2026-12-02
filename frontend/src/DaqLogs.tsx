@@ -20,6 +20,8 @@ const TABS = [
   { value: "gui", label: "RC GUI" },
   { value: "ecc", label: "ECC server" },
   { value: "narval", label: "NARVAL" },
+  { value: "aws", label: "AWS shell" },
+  { value: "acq", label: "start_ACQ" },
 ]
 
 const stamp = (at: number | null) => {
@@ -37,7 +39,7 @@ const levelTone = (level: string) =>
  * tmux pane, NARVAL. One line per entry, newest first; a click opens the rest
  * (further lines, the exception, where it came from).
  */
-export function DaqLogs() {
+export function DaqLogs({ big, onBig }: { big: boolean; onBig: () => void }) {
   const [tab, setTab] = useState("status")
   const [log, setLog] = useState<Log | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -90,7 +92,14 @@ export function DaqLogs() {
           <Choice small options={TABS} value={tab} onChange={setTab} />
         </span>
       }
-      actions={<input className="neon-input gn-logfind" placeholder="find" value={find} onChange={(e) => setFind(e.currentTarget.value)} />}
+      actions={
+        <span className="gn-tags">
+          <input className="neon-input gn-logfind" placeholder="find" value={find} onChange={(e) => setFind(e.currentTarget.value)} />
+          <button type="button" className="neon-theme" title={big ? "Show the panels above in full" : "Give the logs most of the screen; the panels above keep their keys"} onClick={onBig}>
+            {big ? "Smaller ▾" : "Larger ▴"}
+          </button>
+        </span>
+      }
     >
       <div className="gn-logfiles faint" title={(log?.files ?? []).map((f) => f.path).join("\n")}>
         {error ? <span className="tone-text-alarm">{error}</span> : log ? log.files.map((f) => f.path).join(" · ") : "reading…"}
