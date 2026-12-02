@@ -213,18 +213,41 @@ class Monitor:
         return self._events + ([self._open_event] if self._open_event else [])
 
     def _attach_page_notes(self) -> None:
-        """A run started from this page with a note: the note is ours, not the
-        GUI's (rcc.py). It goes to the run with no note that started within
-        half a minute after it was written -- the Start it was sent with."""
+        """Notes written on this page (rcc.py). Two kinds:
+
+        * sent with Start from here: to the run with no note that started
+          within half a minute after it;
+        * written for the next run (`next`): to the first run that started
+          after it, however started -- GUI, script or this page. If the GUI
+          asked for a note too, both are kept, the GUI's first.
+        A newer next-run note replaces an older one not yet used; an empty one
+        withdraws it.
+        """
         page = rcc.notes()
         if not page:
             return
+        ordered = sorted(self._attempts, key=lambda a: a.started)
+        used: set[int] = set()
+        nexts = [e for e in page if e.get("next")]
+        for i, entry in enumerate(nexts):
+            later = nexts[i + 1]["at"] if i + 1 < len(nexts) else None
+            if not entry["note"]:
+                continue
+            for attempt in ordered:
+                t = attempt.started.timestamp()
+                if t >= entry["at"]:
+                    # A newer note written before this run started replaced this one.
+                    if later is None or t < later:
+                        if id(attempt) not in used:
+                            attempt.note = f"{attempt.note}\n{entry['note']}" if attempt.note else entry["note"]
+                            used.add(id(attempt))
+                    break
         for attempt in self._attempts:
-            if attempt.note:
+            if attempt.note or id(attempt) in used:
                 continue
             started = attempt.started.timestamp()
             for entry in reversed(page):
-                if 0 <= started - entry["at"] <= 30:
+                if not entry.get("next") and 0 <= started - entry["at"] <= 30:
                     attempt.note = entry["note"]
                     break
 

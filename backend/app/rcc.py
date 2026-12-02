@@ -66,6 +66,55 @@ class RCCError(RuntimeError):
     pass
 
 
+def gates(now: dict) -> dict:
+    """For every command, why it cannot be sent now (None: it can).
+
+    The interlock asked for after an accident (2026-12-02), judged on what the
+    RCC reports, and used both by the page (keys off, the reason shown) and by
+    `Watch.command` (refused, 409), so a stale page cannot get round it:
+
+    * broken up (OFFLINE / IDLE): Init only -- no Breakup, no ECC keys, no
+      storage, no Start or Stop;
+    * the ECC alone broken up: ECC init only;
+    * initialized: Breakup, ECC breakup, storage and Start -- not Init or
+      ECC init; Start and storage only when READY;
+    * a run going (RUNNING / PAUSED): Stop only;
+    * in a transition: nothing; an error: Breakup and ECC breakup only.
+    """
+    verbs = list(ALLOWED)
+    if not now.get("reachable"):
+        return {v: now.get("error") or "the run control does not answer" for v in verbs}
+    st = now["state"]
+    code = st["code"]
+    if st["transition"]:
+        return {v: "the run control is in a transition" for v in verbs}
+    if code in (RUNNING, PAUSED):
+        return {v: None if v == "stop" else f"run {now.get('run_number')} is going: Stop it first" for v in verbs}
+    ecc_code = _gate_state("ecc-init", now) if now.get("equipment") else -1
+    broken_up = code in (OFFLINE, IDLE)
+    ecc_broken_up = not broken_up and ecc_code in (OFFLINE, IDLE)
+    erring = bool(st["error"]) or code == ERROR
+
+    def why(verb: str) -> str | None:
+        if verb == "stop":
+            return "no run is going"
+        if broken_up:
+            return None if verb == "init" else "broken up: Init first"
+        if ecc_broken_up:
+            return None if verb == "ecc-init" else "the ECC is broken up: ECC init first"
+        if verb == "init":
+            return "initialized: Breakup first"
+        if verb == "ecc-init":
+            return "the ECC is initialized"
+        if erring and verb not in IN_ERROR_OK:
+            return "the run control reports an error: Breakup"
+        if verb in ("start", "storage-on", "storage-off") and code != READY:
+            return f"not READY ({st['name']})"
+        return None
+
+    return {v: why(v) for v in verbs}
+
+
 def call(op: str, timeout: float | None = None, **args: object) -> dict[str, str]:
     """One SOAP operation. Returns the reply's fields; raises on a refusal."""
     body = "".join(f"<rcc:{k}>{escape(str(v))}</rcc:{k}>" for k, v in args.items())
@@ -173,6 +222,7 @@ class Watch:
             }
         except (RCCError, KeyError, ValueError) as err:
             snap = {"reachable": False, "error": str(err), "at": time.time()}
+        snap["blocked"] = gates(snap)
         with self._lock:
             self._last = snap
         return snap
@@ -190,24 +240,28 @@ class Watch:
         with self._command_lock:
             now = self.read()
             ok, reply = False, ""
-            if not now["reachable"]:
-                reply = now["error"]
-            elif now["state"]["transition"] or (now["state"]["error"] and verb not in IN_ERROR_OK):
-                reply = f"run control is {'in a transition' if now['state']['transition'] else 'in error'}; try again when it settles"
-            elif verb in ECC_ONLY and now["state"]["code"] in (RUNNING, PAUSED):
-                reply = f"{verb} is not possible while the experiment is {now['state']['name']}"
-            elif (gate := _gate_state(verb, now)) not in ALLOWED[verb]:
-                reply = f"{verb} is not possible while {'the ECC is' if verb in ECC_ONLY else ''} {STATES[gate] if 0 <= gate < len(STATES) else gate}".replace("  ", " ")
+            blocked = gates(now).get(verb)
+            if blocked:
+                reply = blocked
             else:
                 try:
                     if note:
-                        _write_note(note, who)
+                        # Kept as the next run's note (with any note already waiting), so it
+                        # reaches this run however its start shows in the logs. Dated a
+                        # moment back: the logs time a start to the second.
+                        waiting = next_note()
+                        set_next_note(f"{waiting['note']}\n{note}" if waiting else note, who, at=time.time() - 2)
                     reply = self._send(verb, now)
                     ok = True
                 except RCCError as err:
                     reply = str(err)
-            record(who, verb, ok, reply + (f" · note: {note}" if note else ""))
-            return {"ok": ok, "reply": reply, "rcc": self.read()}
+            record(who, verb, ok, ("refused: " if blocked else "") + reply + (f" · note: {note}" if note else ""))
+            result = {"ok": ok, "blocked": bool(blocked), "reply": reply, "rcc": self.read()}
+        if verb == "stop" and ok and who != "timer":
+            # Outside the command lock: timed.tick holds its own lock while it sends.
+            from . import timed
+            timed.stopped_by_hand()
+        return result
 
     @staticmethod
     def _send(verb: str, now: dict) -> str:
@@ -237,7 +291,12 @@ class Watch:
     def _run(self) -> None:
         while not self._stop.is_set():
             if not self._command_lock.locked():
-                self.read()
+                snap = self.read()
+                try:
+                    from . import timed
+                    timed.tick(snap)
+                except Exception:  # noqa: BLE001 -- the watch must keep reading
+                    log.exception("timed run tick")
             self._stop.wait(config.RCC_POLL)
 
 
@@ -603,10 +662,36 @@ def _gate_state(verb: str, now: dict) -> int:
     return now["state"]["code"]
 
 
-def _write_note(note: str, who: str) -> None:
+def set_next_note(note: str, who: str, at: float | None = None) -> dict:
+    """The note for the next run, however it is started (this page, the GUI, a
+    script): kept until a run starts after it (monitor.py gives it to that run).
+    An empty note withdraws it."""
+    note = note.strip()[:2000]
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     with (config.DATA_DIR / "notes.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"at": time.time(), "who": who, "note": note}, ensure_ascii=False) + "\n")
+        handle.write(json.dumps({"at": at or time.time(), "who": who, "note": note, "next": True}, ensure_ascii=False) + "\n")
+    record(who, "note", True, note or "(withdrawn)")
+    return next_note()
+
+
+def next_note() -> dict | None:
+    """The note waiting for the next run, or None (given to a run already, or withdrawn)."""
+    waiting = [n for n in notes() if n.get("next")]
+    if not waiting or not waiting[-1]["note"]:
+        return None
+    last = waiting[-1]
+    from .monitor import monitor
+    latest = next(iter(monitor.attempts(limit=1)), None)
+    if latest is not None and latest.started.timestamp() >= last["at"]:
+        return None                              # a run has started since: it took the note
+    return last
+
+
+def last_note() -> str:
+    """The latest run's note, however it was written (GUI or this page) -- for
+    "Previous note", which puts it back in the box."""
+    from .monitor import monitor
+    return next((a.note for a in monitor.attempts(limit=50) if a.note), "")
 
 
 def notes() -> list[dict]:

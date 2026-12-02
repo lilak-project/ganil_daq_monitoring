@@ -3,6 +3,7 @@ import { Brand, Choice, Tabs, Hold, NoticeLine, Panel, Readout, Screen, Spacer, 
 import { RunControl, type Rcc } from "./RunControl"
 import { Settings } from "./Settings"
 import { History } from "./History"
+import { DaqLogs } from "./DaqLogs"
 import { Configuration } from "./Configuration"
 import { humanDuration, humanSize, localTime, type Attempt, type DataFile } from "./lib"
 
@@ -255,35 +256,8 @@ export default function App() {
           />
         </div>
 
-        {/* The last few runs, so the screen below the numbers says what came before. The whole list, files and all, is History. */}
-        <Panel
-          fill
-          title="Recent runs"
-          actions={
-            <button type="button" className="neon-theme" onClick={() => setTab("history")}>
-              all {attempts.length} in History →
-            </button>
-          }
-        >
-          <div className="gn-runs">
-            <table className="gn-recent">
-              <tbody>
-                {attempts.slice(0, 30).map((attempt) => (
-                  <tr key={`${attempt.run}@${attempt.started}`}>
-                    <td className="tabular">
-                      <b>{attempt.run}</b>
-                      {attempt.live ? <span className="tone-text-ok"> live</span> : null}
-                    </td>
-                    <td className="tabular faint">{localTime(attempt.started)}</td>
-                    <td className="tabular">{humanDuration(attempt.elapsed_s)}</td>
-                    <td className="tabular gn-right">{attempt.files.length ? humanSize(attempt.size) : <span className="faint">{attempt.storage_off ? "storage off" : "no file"}</span>}</td>
-                    <td className="gn-recent-note">{attempt.note.split("\n")[0]}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
+        {/* The DAQ's own logs, a tab each (Recent runs moved to History). */}
+        <DaqLogs />
 
       </div>}
     </Screen>

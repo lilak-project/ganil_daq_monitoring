@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import access, elog, rcc, runlink, settings
+from . import access, elog, logs, rcc, runlink, settings, timed
 from .config import BROADCAST_INTERVAL, DEFAULT_RUN_LIMIT, STATIC_DIR
 from .monitor import monitor
 
@@ -89,7 +89,8 @@ async def control_gate(request: Request, call_next):
 
 
 def status_payload() -> dict:
-    return {**monitor.snapshot(), "rcc": rcc.watch.last()}
+    return {**monitor.snapshot(), "rcc": {**rcc.watch.last(), "next_note": rcc.next_note(),
+                                          "last_note": rcc.last_note(), "timed": timed.view()}}
 
 
 # The run signal others attach to: GET /api/run, /api/run/link, subscribe, event.
@@ -159,11 +160,58 @@ async def command(verb: str, request: Request) -> dict:
     note = str(body.get("note", "")) if isinstance(body, dict) else ""
     caller = await run_in_threadpool(access.who, request)
     result = await run_in_threadpool(rcc.watch.command, verb, caller.get("name") or "standalone", note)
+    if result.get("blocked"):
+        # The interlock (rcc.gates): the same reason the page shows beside the keys.
+        raise HTTPException(status_code=409, detail=result["reply"])
     if verb == "init" and result.get("ok") and runlink.link is not None:
         # Start and stop reach followers when the logs show them (runlink.py); an
         # Init has no line there, so it is announced as it is sent.
         runlink.link.announce("init", (result.get("rcc") or {}).get("run_number"))
     return result
+
+
+@app.post("/api/timed", tags=["control"], summary="Start a run that stops itself (or time the run going)")
+async def timed_start(body: dict, request: Request) -> dict:
+    """{seconds, note?, repeat?: {gap (s, default 30), count (more runs; null = until cancelled)}}.
+    `repeat` starts the next run on its own after each timed one; the page does not offer it yet."""
+    caller = await run_in_threadpool(access.who, request)
+    try:
+        result = await run_in_threadpool(timed.start, body.get("seconds", 0), caller.get("name") or "standalone",
+                                         str(body.get("note", "")), body.get("repeat"))
+    except (TypeError, ValueError) as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    if result.get("blocked"):
+        raise HTTPException(status_code=409, detail=result["reply"])
+    return result
+
+
+@app.put("/api/timed", tags=["control"], summary="Set the time left, longer or shorter (≤ 0 stops now)")
+async def timed_set(body: dict, request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    try:
+        return {"timed": await run_in_threadpool(timed.set_remaining, float(body.get("seconds", 0)), caller.get("name") or "standalone")}
+    except LookupError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    except (TypeError, ValueError) as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+
+@app.delete("/api/timed", tags=["control"], summary="Cancel the timer; the run keeps going")
+async def timed_cancel(request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    await run_in_threadpool(timed.cancel, caller.get("name") or "standalone")
+    return {"timed": None}
+
+
+@app.get("/api/timed", tags=["run"], summary="The timer: seconds left, and seconds to the next automatic start")
+async def timed_view() -> dict:
+    return {"timed": timed.view()}
+
+
+@app.delete("/api/timed/next", tags=["control"], summary="Cancel the automatic next run")
+async def timed_cancel_next(request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    return {"timed": await run_in_threadpool(timed.cancel_next, caller.get("name") or "standalone")}
 
 
 @app.get("/api/settings", tags=["control"], summary="The settings, the experiments to pick from, the first values")
@@ -258,6 +306,30 @@ async def rcc_ecc_save(body: dict, request: Request) -> dict:
     except rcc.RCCError as err:
         rcc.record(who, "xcfg-save", False, str(err))
         raise HTTPException(status_code=409, detail=str(err)) from err
+
+
+@app.get("/api/rcc/next-note", tags=["run"], summary="The note waiting for the next run")
+async def get_next_note() -> dict:
+    return {"note": await run_in_threadpool(rcc.next_note)}
+
+
+@app.put("/api/rcc/next-note", tags=["control"], summary="Write the next run's note (empty withdraws it)")
+async def put_next_note(body: dict, request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    return {"note": await run_in_threadpool(rcc.set_next_note, str(body.get("note", "")), caller.get("name") or "standalone")}
+
+
+@app.get("/api/logs", tags=["run"], summary="The DAQ's own logs, one tab each")
+async def log_tabs() -> dict:
+    return {"tabs": logs.tabs()}
+
+
+@app.get("/api/logs/{key}", tags=["run"], summary="One DAQ log, newest entries first")
+async def log_read(key: str, limit: int = 500) -> dict:
+    try:
+        return await run_in_threadpool(logs.read, key, max(1, min(limit, 5000)))
+    except KeyError as err:
+        raise HTTPException(status_code=404, detail=f"no log {key}") from err
 
 
 @app.get("/api/audit", tags=["control"], summary="Commands sent, newest first")

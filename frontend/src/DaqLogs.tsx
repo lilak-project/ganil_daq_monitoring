@@ -1,0 +1,139 @@
+import { Fragment, useEffect, useState } from "react"
+import { Choice, Panel } from "@neon"
+
+type Entry = {
+  at: number | null
+  level: string
+  who: string
+  text: string
+  more: string
+  thrown?: string
+  props?: Record<string, string>
+  thread?: string
+  file: string
+}
+type Log = { key: string; label: string; files: { path: string; exists: boolean; size?: number }[]; entries: Entry[] }
+
+const TABS = [
+  { value: "status", label: "Status log" },
+  { value: "rcc", label: "RC server" },
+  { value: "gui", label: "RC GUI" },
+  { value: "ecc", label: "ECC server" },
+  { value: "narval", label: "NARVAL" },
+]
+
+const stamp = (at: number | null) => {
+  if (at == null) return ""
+  const d = new Date(at * 1000)
+  const p = (n: number) => String(n).padStart(2, "0")
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+const levelTone = (level: string) =>
+  /ERROR|FATAL/.test(level) ? "tone-text-alarm" : /WARN/.test(level) ? "tone-text-warn" : level === "DEBUG" ? "faint" : undefined
+
+/**
+ * What the DAQ's windows write, one tab each: the status log the run-control
+ * GUI shows (rclog.xml), the run-control server, the GUI, the ECC server's
+ * tmux pane, NARVAL. One line per entry, newest first; a click opens the rest
+ * (further lines, the exception, where it came from).
+ */
+export function DaqLogs() {
+  const [tab, setTab] = useState("status")
+  const [log, setLog] = useState<Log | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [openIds, setOpenIds] = useState<Set<string>>(new Set())
+  const [find, setFind] = useState("")
+
+  useEffect(() => {
+    let alive = true
+    setLog(null)
+    setOpenIds(new Set())
+    const load = async () => {
+      try {
+        const answer = await fetch(`api/logs/${tab}?limit=500`)
+        const data = await answer.json()
+        if (!alive) return
+        if (answer.ok) {
+          setLog(data)
+          setError(null)
+        } else setError(data.detail ?? answer.statusText)
+      } catch (err) {
+        if (alive) setError(String(err))
+      }
+    }
+    void load()
+    const id = window.setInterval(load, 3000)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [tab])
+
+  const q = find.trim().toLowerCase()
+  const rows = (log?.entries ?? [])
+    .filter((e) => !q || `${e.level} ${e.who} ${e.text} ${e.more}`.toLowerCase().includes(q))
+  const missing = (log?.files ?? []).filter((f) => !f.exists)
+  // An entry is keyed by its time and text, so an open one stays open as new lines arrive.
+  const id = (e: Entry) => `${e.at}|${e.who}|${e.text}`
+  const toggle = (k: string) => {
+    const next = new Set(openIds)
+    if (next.has(k)) next.delete(k)
+    else next.add(k)
+    setOpenIds(next)
+  }
+
+  return (
+    <Panel
+      fill
+      title={
+        <span className="gn-tags">
+          <Choice small options={TABS} value={tab} onChange={setTab} />
+        </span>
+      }
+      actions={<input className="neon-input gn-logfind" placeholder="find" value={find} onChange={(e) => setFind(e.currentTarget.value)} />}
+    >
+      <div className="gn-logfiles faint" title={(log?.files ?? []).map((f) => f.path).join("\n")}>
+        {error ? <span className="tone-text-alarm">{error}</span> : log ? log.files.map((f) => f.path).join(" · ") : "reading…"}
+        {missing.length ? <span className="tone-text-warn"> · not found: {missing.map((f) => f.path.split("/").pop()).join(", ")}</span> : null}
+      </div>
+      <div className="gn-runs">
+        <table className="gn-recent gn-log">
+          <tbody>
+            {rows.map((e) => {
+              const k = id(e)
+              const has = !!(e.more || e.thrown || (e.props && Object.keys(e.props).length))
+              const isOpen = openIds.has(k)
+              return (
+                <Fragment key={`${k}|${e.file}`}>
+                  <tr className={has ? "gn-click" : undefined} onClick={() => has && toggle(k)}>
+                    <td className="tabular faint">{stamp(e.at)}</td>
+                    <td className={levelTone(e.level)}>{e.level}</td>
+                    <td className="faint gn-logwho" title={e.who}>{e.who}</td>
+                    <td className="gn-recent-note" title={e.text}>
+                      <span className="faint gn-caret">{has ? (isOpen ? "▾ " : "▸ ") : "  "}</span>
+                      {e.text}
+                    </td>
+                  </tr>
+                  {isOpen ? (
+                    <tr className="gn-detail">
+                      <td colSpan={4}>
+                        <pre className="gn-logmore">
+                          {[e.text, e.more, e.thrown ? `\n${e.thrown}` : "",
+                            e.props ? Object.entries(e.props).map(([n, v]) => `${n} = ${v}`).join("\n") : "",
+                            e.thread ? `thread = ${e.thread}` : "", `file = ${e.file}`]
+                            .filter(Boolean)
+                            .join("\n")}
+                        </pre>
+                      </td>
+                    </tr>
+                  ) : null}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+        {log && !rows.length ? <div className="faint">{q ? "nothing matches" : "no entries"}</div> : null}
+      </div>
+    </Panel>
+  )
+}

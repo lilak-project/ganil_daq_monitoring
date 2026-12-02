@@ -104,3 +104,17 @@
 .gn-cfgfile:hover { background: var(--neon-raise); }
 .gn-cfgfile.on { color: var(--neon-accent); }
 .gn-cfgfile > span:nth-child(2) { text-align: right; }
+/* The interlock's reason and the next run's note: one line each, always there (rule 5). */
+.gn-why { display: block; min-height: 1.4em; font-size: var(--neon-fs-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gn-noterow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.gn-noterow .gn-note-input { flex: 1; min-width: 12em; }
+.gn-nextnote { display: block; min-height: 1.4em; font-size: var(--neon-fs-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gn-linkbtn { all: unset; cursor: pointer; margin-left: 8px; color: var(--neon-accent); text-decoration: underline; }
+.gn-minutes { width: 5.5em; flex: none; }
+/* The DAQ logs panel on the Run page. */
+.gn-logfind { width: 12em; }
+.gn-logfiles { font-size: var(--neon-fs-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
+.gn-log td:first-child { width: 110px; }
+.gn-log td:nth-child(2) { width: 50px; }
+.gn-logwho { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.gn-logmore { margin: 4px 0 8px; white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: var(--neon-fs-small); }
