@@ -272,3 +272,8 @@
 .gn-xc-item.gn-xc-dimmed { opacity: 0.35; }
 .gn-ops-path { font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); }
 .gn-xc-colname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The history of changes from this page. */
+.gn-xc-hrow { display: grid; grid-template-columns: 100px 120px minmax(240px, 2fr) minmax(100px, 1fr) minmax(100px, 1fr); align-items: center; min-height: 30px; border-bottom: 1px solid var(--neon-line); }
+.gn-xc-hrow > span { padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-right: 1px solid var(--neon-line); height: 100%; display: flex; align-items: center; }
+.gn-xc-hrow > span:last-child { border-right: none; }
+.gn-xc-undone { opacity: 0.45; text-decoration: line-through; }

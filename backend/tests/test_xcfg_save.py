@@ -147,7 +147,20 @@ def test_edit_and_undo():
     assert b"<nbEvent>100</nbEvent>" in store["data"]
     rcc.ecc_undo("configure", "T", sha(), "t")                    # back to the start
     assert store["data"] == FILE
-    assert rcc.audit()[0]["command"] == "xcfg-undo"
+    rcc.ecc_redo("configure", "T", sha(), "t")                    # forward again: the new value
+    assert b"<nbEvent>100</nbEvent>" in store["data"]
+    rcc.ecc_redo("configure", "T", sha(), "t")                    # and the rename
+    assert b"<nbEvents>100</nbEvents>" in store["data"]
+    rcc.ecc_undo("configure", "T", sha(), "t")                    # undo after redo still works
+    assert b"<nbEvent>100</nbEvent>" in store["data"]
+    rcc.ecc_edit("configure", "T", sha(), "delete", {"keys": inst + [["nbEvent", ""]]}, "t")
+    try:                                                          # a new change ends what could be redone
+        rcc.ecc_redo("configure", "T", sha(), "t")
+    except rcc.RCCError as err:
+        assert "nothing to redo" in str(err)
+    else:
+        raise AssertionError("redone after a new change")
+    assert [e["command"] for e in rcc.audit(6)][:3] == ["xcfg-edit", "xcfg-undo", "xcfg-redo"]
 
 
 if __name__ == "__main__":

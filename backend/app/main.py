@@ -370,6 +370,15 @@ async def rcc_ecc_export(body: dict, request: Request) -> dict:
         raise HTTPException(status_code=409, detail=str(err)) from err
 
 
+@app.post("/api/xcfg/redo", tags=["control"], summary="Put back the change Undo took back")
+async def rcc_ecc_redo(body: dict, request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    try:
+        return await run_in_threadpool(rcc.ecc_redo, str(body.get("step")), str(body.get("name")), str(body.get("sha")), _who(caller))
+    except rcc.RCCError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+
+
 @app.post("/api/xcfg/undo", tags=["control"], summary="Put an .xcfg back as it was before its last change from this page")
 async def rcc_ecc_undo(body: dict, request: Request) -> dict:
     caller = await run_in_threadpool(access.who, request)

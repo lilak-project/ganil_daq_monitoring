@@ -736,6 +736,7 @@ def ecc_save(step: str, name: str, sha: str, edits: list[dict], who: str) -> dic
     record(who, "xcfg-save", True, f"{path}: {changes} (backup {backup.name})")
     in_use = _note_in_use_change(path, backup, who)
     _undo.setdefault(path, []).append((str(backup), hashlib.sha256(new).hexdigest()))
+    _redo.pop(path, None)                        # a new change: what was undone stays undone
     return {"path": path, "sha": hashlib.sha256(new).hexdigest(), "backup": str(backup), "changed": len(splices),
             "in_use": in_use}
 
@@ -986,8 +987,10 @@ def _include_loader(path: str):
     return load
 
 
-#: What Undo puts back, per file: (the copy before, the sha the change left), newest last.
+#: What Undo puts back, per file: (the copy before, the sha the change left), newest last;
+#: and what Redo puts back: (the copy Undo replaced, the sha Undo left).
 _undo: dict[str, list[tuple[str, str]]] = {}
+_redo: dict[str, list[tuple[str, str]]] = {}
 
 
 def _write_xcfg(path: str, data: bytes, like, new: bytes, who: str, what: str) -> dict:
@@ -1011,6 +1014,7 @@ def _write_xcfg(path: str, data: bytes, like, new: bytes, who: str, what: str) -
         raise RCCError(f"{path}: what was written does not read back the same; the previous file is {backup}")
     sha = hashlib.sha256(new).hexdigest()
     _undo.setdefault(path, []).append((str(backup), sha))
+    _redo.pop(path, None)
     del _undo[path][:-50]
     _trees.clear()
     record(who, "xcfg-edit", True, f"{path}: {what} (backup {backup.name})")
@@ -1132,8 +1136,11 @@ def ecc_undo(step: str, name: str, sha: str, who: str) -> dict:
     if hashlib.sha256(data).hexdigest() != after or sha != after:
         raise RCCError("the file changed since that change; not undone")
     before = Path(backup).read_bytes()
+    redo_copy = Path(backup).with_name(Path(backup).name + ".redo")
+    redo_copy.write_bytes(data)                  # what Redo will put back
     _put(path, before, like)
     stack.pop()
+    _redo.setdefault(path, []).append((str(redo_copy), hashlib.sha256(before).hexdigest()))
     _trees.clear()
     record(who, "xcfg-undo", True, f"{path}: back to {Path(backup).name}")
     # Back to the copy the ECC runs with: no longer "Init to apply" for this file.
@@ -1141,7 +1148,30 @@ def ecc_undo(step: str, name: str, sha: str, who: str) -> dict:
     if state and path in state["files"] and Path(state["files"][path]["backup"]).read_bytes() == before:
         del state["files"][path]
         _set_in_use_changed(state if state["files"] else None)
-    return {"path": path, "sha": hashlib.sha256(before).hexdigest(), "left": len(stack)}
+    return {"path": path, "sha": hashlib.sha256(before).hexdigest(), "left": len(stack), "redo": len(_redo.get(path, []))}
+
+
+def ecc_redo(step: str, name: str, sha: str, who: str) -> dict:
+    """Redo: the change Undo took back, put back -- only while the file is as Undo left it."""
+    _guard_write()
+    import hashlib
+    from pathlib import Path
+
+    path = ecc_file(step, name)["path"]
+    data, like = _get(path)
+    stack = _redo.get(path) or []
+    if not stack:
+        raise RCCError("nothing to redo here")
+    copy, after_undo = stack[-1]
+    if hashlib.sha256(data).hexdigest() != after_undo or sha != after_undo:
+        raise RCCError("the file changed since the undo; not redone")
+    again = Path(copy).read_bytes()
+    _put(path, again, like)
+    stack.pop()
+    _undo.setdefault(path, []).append((str(Path(copy).with_name(Path(copy).name[:-5])), hashlib.sha256(again).hexdigest()))
+    _trees.clear()
+    record(who, "xcfg-redo", True, f"{path}: the change is back")
+    return {"path": path, "sha": hashlib.sha256(again).hexdigest(), "left": len(_undo[path]), "redo": len(stack)}
 
 
 def ecc_relations(step: str, name: str, keys: list) -> dict:

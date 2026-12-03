@@ -78,7 +78,28 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
       return null
     }
   })
-  const [undoable, setUndoable] = useState(0)
+  /** Every change made from this page while it is open (kept for the browser tab's
+   *  session): what, where, from what to what; Undo / Redo walk it. */
+  type Step = { at: number; what: string; items: { keys: Key[]; from: string; to: string }[]; undone: boolean }
+  const histKey = `ganil-xcfg-history:${step}:${name}`
+  const [history, setHistory] = useState<Step[]>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(histKey) ?? "[]")
+    } catch {
+      return []
+    }
+  })
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(histKey, JSON.stringify(history.slice(-300)))
+    } catch {
+      /* kept in the page only */
+    }
+  }, [history, histKey])
+  // A new change ends what could be redone (as on the server).
+  const pushStep = (st: Omit<Step, "at" | "undone">) => setHistory((h) => [...h.filter((x) => !x.undone), { ...st, at: Date.now(), undone: false }])
+  const canUndo = history.some((x) => !x.undone)
+  const canRedo = history.some((x) => x.undone)
   const itemOf = (keys: Key[], r: Row | null): Item => ({
     keys,
     object: r ? r.object : true,
@@ -108,7 +129,9 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
       return true
     }
     if (data.sha) setSha(data.sha)
-    setUndoable((n) => n + 1)
+    const keys = (args.keys as Key[]) ?? []
+    const target = args.name ? ` → ${args.name}${args.index ? `[${args.index}]` : ""}` : args.file ? ` ← ${args.file}` : ""
+    pushStep({ what: op, items: [{ keys, from: "", to: `${pathOf(keys) || "(top)"}${target}` }] })
     setVersion((v) => v + 1)
     setSaid({ ok: false, text: data.in_use ? "Changed · the ECC runs with the old file until Init" : "Changed · applies at the next Init" })
     return true
@@ -136,20 +159,31 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
     if (cut) await actFromMenu("delete", { keys: item.keys })
     else setSaid({ ok: true, text: `Copied ${item.label}` })
   }
-  const undo = async () => {
-    const answer = await fetch("api/xcfg/undo", {
+  /** Back (Undo) and forward (Redo) one step of the history, on the file itself. */
+  const walk = async (dir: "undo" | "redo") => {
+    const answer = await fetch(`api/xcfg/${dir}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ step, name, sha }),
     })
     const data = await answer.json().catch(() => ({}))
-    if (!answer.ok) return setSaid({ ok: false, text: `undo: ${data.detail ?? answer.statusText}` })
+    if (!answer.ok) return setSaid({ ok: false, text: `${dir}: ${data.detail ?? answer.statusText}` })
     setSha(data.sha)
-    setUndoable((n) => Math.max(0, n - 1))
+    setHistory((h) => {
+      const next = [...h]
+      if (dir === "undo") {
+        const i = next.map((x) => x.undone).lastIndexOf(false)
+        if (i >= 0) next[i] = { ...next[i], undone: true }
+      } else {
+        const i = next.findIndex((x) => x.undone)
+        if (i >= 0) next[i] = { ...next[i], undone: false }
+      }
+      return next
+    })
     setVersion((v) => v + 1)
-    setSaid({ ok: false, text: "Undone · the file is as before that change" })
+    setSaid({ ok: false, text: dir === "undo" ? "Undone · back one step" : "Redone · forward one step" })
   }
-  const busyWhy = edits.size ? "save or discard the changed values first" : null
+  const busyWhy = edits.size ? "wait: the changed values are being saved" : null
   /** Which values to show: all, the defaults (own, plain), the inherited (cyan), the overriding (pink). */
   const [show, setShow] = useState<"all" | "defaults" | "inherited" | "overriding">("all")
   /** Rows opened to show their whole text (name, range, comment), by path. */
@@ -174,7 +208,7 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
   /** Values starred (shared, on the server), and whether the Favorites list is the one shown. */
   const [favs, setFavs] = useState<Key[][]>([])
   /** The values pane as a list: the favourites, or what Find found (each value under its full path). */
-  const [listMode, setListMode] = useState<null | "fav" | "find">(null)
+  const [listMode, setListMode] = useState<null | "fav" | "find" | "hist">(null)
   const favMode = listMode !== null
   const listKeys = listMode === "fav" ? favs : listMode === "find" ? foundValues : []
   useEffect(() => {
@@ -233,22 +267,33 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
     })
 
   const bad = [...edits.values()].filter((e) => e.op !== "unset" && !inRange(e.value, parseRange(e.range)))
+  /** Saved by itself: the values changed and in range, once typing has paused. */
   const save = async () => {
+    const going = [...edits.entries()].filter(([, e]) => e.op === "unset" || inRange(e.value, parseRange(e.range)))
+    if (!going.length) return
     setSaving(true)
     try {
       const answer = await fetch("api/rcc/ecc-file", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ step, name, sha, edits: [...edits.values()].map(({ keys, value, op }) => ({ keys, value, op })) }),
+        body: JSON.stringify({ step, name, sha, edits: going.map(([, { keys, value, op }]) => ({ keys, value, op })) }),
       })
       const data = await answer.json().catch(() => ({}))
-      if (!answer.ok) setSaid({ ok: false, text: data.detail ?? answer.statusText })
+      if (!answer.ok) setSaid({ ok: false, text: `not saved: ${data.detail ?? answer.statusText}` })
       else {
         // Saved, but not in use: the ECC reads its files at Init (warning colour, short).
         setSaid({ ok: false, text: data.in_use ? "Saved · the ECC runs with the old values until Init" : "Saved · applies at the next Init" })
-        setEdits(new Map())
+        // Off the list: what was saved, unless typed on since.
+        setEdits((now) => {
+          const next = new Map(now)
+          for (const [p, e] of going) if (next.get(p)?.value === e.value && next.get(p)?.op === e.op) next.delete(p)
+          return next
+        })
+        pushStep({
+          what: going.length > 1 ? `${going.length} values` : "value",
+          items: going.map(([, e]) => ({ keys: e.keys, from: e.original, to: e.op === "unset" ? "(default)" : e.value })),
+        })
         if (data.sha) setSha(data.sha)
-        setUndoable((n) => n + 1)
         setVersion((v) => v + 1)
       }
     } catch (err) {
@@ -257,6 +302,12 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
       setSaving(false)
     }
   }
+  // Auto-save: 0.7 s after the last change (a choice at once, typing once it pauses).
+  useEffect(() => {
+    if (!control || saving || !edits.size || edits.size === bad.length) return
+    const t = window.setTimeout(() => void save(), 700)
+    return () => window.clearTimeout(t)
+  }, [edits, saving, control])
   const find = async () => {
     if (!query.trim()) return setHits(null)
     const answer = await fetch(`api/rcc/ecc-find?step=${encodeURIComponent(step)}&name=${encodeURIComponent(name)}&q=${encodeURIComponent(query)}`)
@@ -306,7 +357,9 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
     if (el) el.scrollTo({ left: el.scrollWidth, behavior: "smooth" })
   }, [sel.length, rows])
   const columns = Array.from({ length: sel.length + 1 }, (_, i) => sel.slice(0, i))
-  const here = favMode
+  const here = listMode === "hist"
+    ? []
+    : favMode
     ? listKeys.length
       ? []
       : listMode === "fav"
@@ -355,16 +408,13 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
         />
         {control ? (
           <>
-            <Command small disabled={!undoable || !!edits.size} onRun={() => void undo()}>
-              Undo
+            <Command small disabled={!canUndo || !!edits.size || saving} onRun={() => void walk("undo")}>
+              ↶ Undo
             </Command>
-            {edits.size ? <span className="faint">{edits.size} unsaved</span> : null}
-            <Command small disabled={!edits.size || saving} onRun={() => setEdits(new Map())}>
-              Discard
+            <Command small disabled={!canRedo || !!edits.size || saving} onRun={() => void walk("redo")}>
+              ↷ Redo
             </Command>
-            <Command small primary disabled={!edits.size || saving || bad.length > 0} onRun={() => void save()}>
-              {saving ? "…" : "Save"}
-            </Command>
+            <span className="faint">{saving ? "saving…" : edits.size > bad.length ? "changed · saving shortly" : bad.length ? `${bad.length} out of range · not saved` : "saved as you edit"}</span>
           </>
         ) : null}
       </div>
@@ -380,7 +430,7 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
           <b>pink</b> its own value overriding a default — ↺ goes back to the default
         </span>
         <span>
-          <b>bold, framed</b> changed, not saved
+          <b>bold, framed</b> changed, being saved (out of range: kept here, not saved)
         </span>
       </div>
       {said || bad.length ? (
@@ -440,6 +490,20 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
                     </button>
                   ) : null}
                 </div>
+                {depth === 0 ? (
+                  <button
+                    type="button"
+                    className={`gn-xc-item${listMode === "hist" ? " on" : ""}`}
+                    onClick={() => {
+                      setListMode("hist")
+                      setSel([])
+                      setFocus(null)
+                    }}
+                  >
+                    <span>↺ History</span>
+                    <span className="faint">{history.filter((x) => !x.undone).length}</span>
+                  </button>
+                ) : null}
                 {depth === 0 ? (
                   <button
                     type="button"
@@ -511,7 +575,44 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
 
         {/* The values of the object picked, each in its own field. */}
         <div className={`gn-xc-box gn-xc-vals${favMode ? " gn-xc-favs" : ""}`}>
-          <div className="gn-xc-row gn-xc-head">
+          {listMode === "hist" ? (
+            // The changes made from this page, newest first; an undone one faint (Redo brings it back).
+            <>
+              <div className="gn-xc-hrow gn-xc-head">
+                <span>When</span>
+                <span>Change</span>
+                <span>Where</span>
+                <span>From</span>
+                <span>To</span>
+              </div>
+              {!history.length ? <div className="gn-xc-msg faint">no changes from this page yet</div> : null}
+              {[...history].reverse().flatMap((st, si) =>
+                st.items.map((it, ii) => (
+                  <div key={`${si}-${ii}`} className={`gn-xc-hrow${st.undone ? " gn-xc-undone" : ""}`}>
+                    <span className="tabular">{ii === 0 ? new Date(st.at).toLocaleTimeString() : ""}</span>
+                    <span>{ii === 0 ? st.what + (st.undone ? " (undone)" : "") : ""}</span>
+                    <span>
+                      <button
+                        type="button"
+                        className="gn-xc-goto"
+                        onClick={() => {
+                          setListMode(null)
+                          setSel(it.keys.slice(0, -1))
+                          setFocus(pathOf(it.keys))
+                        }}
+                      >
+                        {/* a value: its path; a structural change: what it did, where */}
+                        {st.what === "value" || st.what.endsWith(" values") ? pathOf(it.keys) : it.to}
+                      </button>
+                    </span>
+                    <span>{st.what === "value" || st.what.endsWith(" values") ? it.from : ""}</span>
+                    <span>{st.what === "value" || st.what.endsWith(" values") ? it.to : ""}</span>
+                  </div>
+                )),
+              )}
+            </>
+          ) : null}
+          <div className="gn-xc-row gn-xc-head" hidden={listMode === "hist"}>
             <span>Name</span>
             <span>Value</span>
             <span>Unit</span>
