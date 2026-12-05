@@ -85,3 +85,26 @@ def who(request: Request) -> dict:
 def needs_control(request: Request) -> bool:
     path = request.url.path
     return request.method not in SAFE_METHODS and path.startswith("/api/") and path not in OPEN_PATHS
+
+
+def require_signed_in(request: Request) -> None:
+    """Reads that hand out file contents (configuration files, the DAQ's logs):
+    a signed-in person under the portal (run on its own: anyone who reaches it,
+    which is this machine by default). Blocking: call it off the event loop."""
+    from fastapi import HTTPException
+
+    if not UNDER_PORTAL:
+        return
+    if _identity is None:
+        raise HTTPException(401, "cannot tell who is asking")
+    me = _identity(request, request.headers.get("authorization"))
+    if not me.get("authenticated"):
+        raise HTTPException(401, "sign in to the portal")
+
+
+def require_control(request: Request) -> None:
+    """The host's folders (the file window): only who may control this DAQ."""
+    from fastapi import HTTPException
+
+    if not who(request).get("control"):
+        raise HTTPException(403, "only who controls this DAQ (a manager or this service's admin)")

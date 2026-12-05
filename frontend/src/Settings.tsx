@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Command, Events, NoticeLine, Panel } from "@neon"
+import { Command, Events, FileDialog, NoticeLine, Panel } from "@neon"
 
 type Values = { acq_root: string; rcc_host: string; rcc_port: number; rcc_poll: number; config_dir: string }
 type Loaded = {
@@ -21,6 +21,8 @@ export function Settings() {
   const [draft, setDraft] = useState<Values | null>(null)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
+  /** Which folder field the file window is picking for. */
+  const [browsing, setBrowsing] = useState<"acq_root" | "config_dir" | null>(null)
   const [audit, setAudit] = useState<AuditEntry[]>([])
 
   const load = async () => {
@@ -56,10 +58,18 @@ export function Settings() {
     }
   }
 
-  const field = (key: keyof Values, label: string, hint: string, wide = false) => (
+  const field = (key: keyof Values, label: string, hint: string, wide = false, browse = false) => (
     <label className="gn-field">
       <span className="gn-field-label">{label}</span>
-      <input className={`neon-input${wide ? " gn-wide" : " num"}`} value={String(draft[key])} onChange={(e) => set(key, e.currentTarget.value)} />
+      <span className="gn-browse-row">
+        <input className={`neon-input${wide ? " gn-wide" : " num"}`} value={String(draft[key])} onChange={(e) => set(key, e.currentTarget.value)} />
+        {/* A folder picked in the NEON file window (lilak_daq.files: only the folders this service may show). */}
+        {browse ? (
+          <Command small onRun={() => setBrowsing(key as "acq_root" | "config_dir")}>
+            Browse…
+          </Command>
+        ) : null}
+      </span>
       <span className="faint">
         {hint} · first value {String(loaded.defaults[key])}
       </span>
@@ -68,6 +78,18 @@ export function Settings() {
 
   return (
     <div className="gn-stack">
+      {browsing ? (
+        <FileDialog
+          mode="folder"
+          title={browsing === "config_dir" ? "Configuration folder" : "Acquisition folder"}
+          start={String(draft[browsing]) || undefined}
+          onConfirm={(paths) => {
+            if (paths[0]) set(browsing, paths[0])
+            setBrowsing(null)
+          }}
+          onClose={() => setBrowsing(null)}
+        />
+      ) : null}
       <Panel
         title="Experiment"
         actions={
@@ -96,8 +118,8 @@ export function Settings() {
               ))
             )}
           </div>
-          {field("acq_root", "Acquisition folder", `logs in log/, data in run/ · experiments listed from ${loaded.experiments_dir}`, true)}
-          {field("config_dir", "Configuration folder", "configurefiles/ on this machine, read directly (empty: ask the run control and read the DAQ container)", true)}
+          {field("acq_root", "Acquisition folder", `logs in log/, data in run/ · experiments listed from ${loaded.experiments_dir}`, true, true)}
+          {field("config_dir", "Configuration folder", "configurefiles/ on this machine, read directly (empty: ask the run control and read the DAQ container)", true, true)}
         </div>
       </Panel>
 

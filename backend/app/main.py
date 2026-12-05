@@ -17,7 +17,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -62,6 +62,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+async def _signed_in(request: Request) -> None:
+    await run_in_threadpool(access.require_signed_in, request)
+
+
+async def _controller(request: Request) -> None:
+    await run_in_threadpool(access.require_control, request)
+
+
+#: Routes that hand out file contents: a signed-in person (access.require_signed_in).
+READ = [Depends(_signed_in)]
+
 # The Vite dev server runs on another port; in production the UI is same-origin
 # and these headers are simply unused.
 app.add_middleware(
@@ -100,6 +112,30 @@ if runlink.link is not None:
 
 # The LILAK elog handshake, and the credentials it posts back; see app/elog.py.
 app.include_router(elog.router)
+
+
+def _file_roots() -> list[str]:
+    """What the file window (lilak_daq.files, neon_ui FileDialog) may show: the
+    experiments, DAQHOME (configurefiles/ is in it), and the configuration folder
+    Settings names -- read again on every call, as Settings changes them."""
+    import os
+
+    from . import config
+    from .logs import _daqhome
+    out = [str(settings.EXPERIMENTS_DIR), str(_daqhome()), config.CONFIG_DIR]
+    # A wide one (/data1 when the experiments sit right under it, a home folder) is left out.
+    return list(dict.fromkeys(p for p in out if p and os.path.isdir(p) and not settings.too_broad(p)))
+
+
+try:
+    from lilak_daq.files import make_router as _files_router
+    from . import config as _config
+
+    # The host's folders: only who may control (access.require_control), whatever files.py checks itself.
+    app.include_router(_files_router(roots=_file_roots, patterns=[], store=_config.DATA_DIR / "files"),
+                       dependencies=[Depends(_controller)])
+except ImportError:                                  # lilak_daq too old: no file window, paths typed
+    log.warning("lilak_daq.files not found: no file window")
 
 
 @app.get("/api/health", tags=["meta"])
@@ -242,7 +278,7 @@ async def write_settings(body: dict, request: Request) -> dict:
     return {"values": values, "changed": changed}
 
 
-@app.get("/api/rcc/config", tags=["run"], summary="The configuration file the run control has loaded")
+@app.get("/api/rcc/config", dependencies=READ, tags=["run"], summary="The configuration file the run control has loaded")
 async def rcc_config() -> dict:
     try:
         return await run_in_threadpool(rcc.config_text)
@@ -250,7 +286,7 @@ async def rcc_config() -> dict:
         raise HTTPException(status_code=502, detail=str(err)) from err
 
 
-@app.get("/api/rcc/ecc-file", tags=["run"], summary="An ECC configuration file (.xcfg), by step and name")
+@app.get("/api/rcc/ecc-file", dependencies=READ, tags=["run"], summary="An ECC configuration file (.xcfg), by step and name")
 async def rcc_ecc_file(step: str, name: str) -> dict:
     try:
         return await run_in_threadpool(rcc.ecc_file, step, name)
@@ -260,7 +296,7 @@ async def rcc_ecc_file(step: str, name: str) -> dict:
         raise HTTPException(status_code=404, detail=str(err)) from err
 
 
-@app.get("/api/rcc/ecc-tree", tags=["run"], summary="One object of an ECC configuration, defaults applied (as cconfiged)")
+@app.get("/api/rcc/ecc-tree", dependencies=READ, tags=["run"], summary="One object of an ECC configuration, defaults applied (as cconfiged)")
 async def rcc_ecc_tree(step: str, name: str, path: str = "[]") -> dict:
     """`path` is a JSON list of [name, index] pairs below the root, [] for the root."""
     import json as _json
@@ -273,7 +309,7 @@ async def rcc_ecc_tree(step: str, name: str, path: str = "[]") -> dict:
         raise HTTPException(status_code=404, detail=str(err)) from err
 
 
-@app.get("/api/rcc/config-files", tags=["run"], summary="Every file of the experiment's configurefiles/")
+@app.get("/api/rcc/config-files", dependencies=READ, tags=["run"], summary="Every file of the experiment's configurefiles/")
 async def rcc_config_files() -> dict:
     try:
         return await run_in_threadpool(rcc.config_files)
@@ -281,7 +317,7 @@ async def rcc_config_files() -> dict:
         raise HTTPException(status_code=502, detail=str(err)) from err
 
 
-@app.get("/api/rcc/config-file", tags=["run"], summary="One file of configurefiles/, as text")
+@app.get("/api/rcc/config-file", dependencies=READ, tags=["run"], summary="One file of configurefiles/, as text")
 async def rcc_config_file(name: str) -> dict:
     try:
         return await run_in_threadpool(rcc.config_read, name)
@@ -291,7 +327,7 @@ async def rcc_config_file(name: str) -> dict:
         raise HTTPException(status_code=404, detail=str(err)) from err
 
 
-@app.get("/api/rcc/ecc-find", tags=["run"], summary="Find objects and values in an ECC configuration")
+@app.get("/api/rcc/ecc-find", dependencies=READ, tags=["run"], summary="Find objects and values in an ECC configuration")
 async def rcc_ecc_find(step: str, name: str, q: str) -> dict:
     try:
         return await run_in_threadpool(rcc.ecc_find, step, name, q)
@@ -340,7 +376,7 @@ async def rcc_ecc_edit(body: dict, request: Request) -> dict:
         raise HTTPException(status_code=409, detail=str(err)) from err
 
 
-@app.get("/api/rcc/ecc-copy", tags=["run"], summary="An element of an .xcfg as text (Copy)")
+@app.get("/api/rcc/ecc-copy", dependencies=READ, tags=["run"], summary="An element of an .xcfg as text (Copy)")
 async def rcc_ecc_copy(step: str, name: str, path: str) -> dict:
     import json as _json
     try:
@@ -349,7 +385,7 @@ async def rcc_ecc_copy(step: str, name: str, path: str) -> dict:
         raise HTTPException(status_code=404, detail=str(err)) from err
 
 
-@app.get("/api/rcc/ecc-relations", tags=["run"], summary="Where an item comes from, and what takes it (cconfiged's inheritance menus)")
+@app.get("/api/rcc/ecc-relations", dependencies=READ, tags=["run"], summary="Where an item comes from, and what takes it (cconfiged's inheritance menus)")
 async def rcc_ecc_relations(step: str, name: str, path: str) -> dict:
     import json as _json
     try:
@@ -388,7 +424,7 @@ async def rcc_ecc_undo(body: dict, request: Request) -> dict:
         raise HTTPException(status_code=409, detail=str(err)) from err
 
 
-@app.get("/api/xcfg-favorites", tags=["run"], summary="The .xcfg values starred in the editor, by step")
+@app.get("/api/xcfg-favorites", dependencies=READ, tags=["run"], summary="The .xcfg values starred in the editor, by step")
 async def xcfg_favorites() -> dict:
     return {"favorites": rcc.xcfg_favorites()}
 
@@ -412,12 +448,12 @@ async def put_next_note(body: dict, request: Request) -> dict:
     return {"note": await run_in_threadpool(rcc.set_next_note, str(body.get("note", "")), caller.get("name") or "standalone")}
 
 
-@app.get("/api/logs", tags=["run"], summary="The DAQ's own logs, one tab each")
+@app.get("/api/logs", dependencies=READ, tags=["run"], summary="The DAQ's own logs, one tab each")
 async def log_tabs() -> dict:
     return {"tabs": logs.tabs()}
 
 
-@app.get("/api/logs/{key}", tags=["run"], summary="One DAQ log, newest entries first")
+@app.get("/api/logs/{key}", dependencies=READ, tags=["run"], summary="One DAQ log, newest entries first")
 async def log_read(key: str, limit: int = 500) -> dict:
     try:
         return await run_in_threadpool(logs.read, key, max(1, min(limit, 5000)))
@@ -425,7 +461,7 @@ async def log_read(key: str, limit: int = 500) -> dict:
         raise HTTPException(status_code=404, detail=f"no log {key}") from err
 
 
-@app.get("/api/audit", tags=["control"], summary="Commands sent, newest first")
+@app.get("/api/audit", dependencies=READ, tags=["control"], summary="Commands sent, newest first")
 async def audit(limit: int = 50) -> dict:
     return {"entries": rcc.audit(max(1, min(limit, 500)))}
 

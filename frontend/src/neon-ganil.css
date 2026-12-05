@@ -277,3 +277,5 @@
 .gn-xc-hrow > span { padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-right: 1px solid var(--neon-line); height: 100%; display: flex; align-items: center; }
 .gn-xc-hrow > span:last-child { border-right: none; }
 .gn-xc-undone { opacity: 0.45; text-decoration: line-through; }
+.gn-browse-row { display: flex; gap: 6px; align-items: center; }
+.gn-browse-row .neon-input.gn-wide { flex: 1; }

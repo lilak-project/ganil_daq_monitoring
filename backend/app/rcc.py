@@ -450,11 +450,33 @@ def _host_folder() -> str | None:
 
     from .logs import _daqhome
 
+    from .settings import too_broad
+
     folder = config.CONFIG_DIR
     if folder:
-        return folder if os.path.isdir(folder) else None
+        # A wide folder (/, a home) is never read from, however it was set (the environment too).
+        return folder if os.path.isdir(folder) and not too_broad(folder) else None
     auto = str(_daqhome() / "configurefiles")
     return auto if os.path.isdir(auto) else None
+
+
+def _host_real(path: str) -> str | None:
+    """Where `path` really is when it lies in this machine's configuration folder
+    (lilak_daq.files' check: links followed, compared by path component); None
+    when it is not in that folder (then it is the container's). A path written
+    inside the folder whose real place is outside it -- a link out -- is refused."""
+    import os
+
+    from fastapi import HTTPException
+    from lilak_daq.files import Files, _within
+
+    folder = _host_folder()
+    if not folder or not _within(os.path.normpath(path), os.path.normpath(folder)):
+        return None
+    try:
+        return Files([folder]).inside(path)
+    except HTTPException:
+        raise RCCError(f"{path} leads outside {folder} (a link out)") from None
 
 
 def _get(path: str, limit: int = 4_000_000):
@@ -463,8 +485,9 @@ def _get(path: str, limit: int = 4_000_000):
     import os
     import tarfile
 
-    folder = _host_folder()
-    if folder and path.startswith(folder.rstrip("/") + "/"):
+    real = _host_real(path)
+    if real is not None:
+        path = real
         try:
             st = os.stat(path)
             if st.st_size > limit:
@@ -485,8 +508,9 @@ def _put(path: str, data: bytes, like) -> None:
     file), mode kept; else into the container."""
     import os
 
-    folder = _host_folder()
-    if folder and path.startswith(folder.rstrip("/") + "/"):
+    real = _host_real(path)
+    if real is not None:
+        path = real
         tmp = f"{path}.ganil-tmp"
         try:
             with open(tmp, "wb") as handle:
@@ -548,10 +572,13 @@ def _config_path(base: str, rel: str) -> str:
     """A path inside configurefiles/ -- never above it."""
     import posixpath
 
+    from lilak_daq.files import _within
+
     rel = rel.strip().lstrip("/")
     path = posixpath.normpath(f"{base}/{rel}")
-    if not rel or not path.startswith(base + "/"):
+    if not rel or path == base or not _within(path, base):
         raise ValueError(f"not a file of {base}")
+    _host_real(path)                                 # on this machine: no link out either
     return path
 
 
@@ -1081,10 +1108,13 @@ def _resolve_rel(path: str, url: str) -> str:
 
     if not url or "\x00" in url:
         raise ValueError("no file given")
+    from lilak_daq.files import _within
+
     target = posixpath.normpath(posixpath.join(posixpath.dirname(path), url))
     base = _config_base()
-    if not target.startswith(base.rstrip("/") + "/"):
+    if target == base or not _within(target, base):
         raise ValueError(f"{url}: not a file of {base}")
+    _host_real(target)                               # on this machine: no link out either
     return target
 
 

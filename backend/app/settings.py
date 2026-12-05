@@ -59,6 +59,32 @@ def experiments() -> list[dict]:
     return [{"name": p.name, "acq_root": str((p / "acquisition").resolve())} for p in folders]
 
 
+#: Folders too wide to read configuration files from, or to show in the file window.
+#: (/var is not here: temporary and data folders live under it; /var itself is too near the top anyway.)
+SYSTEM = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/proc", "/sys", "/dev", "/boot", "/root",
+          "/System", "/Library", "/Applications", "/private/etc")
+
+
+def too_broad(folder: str) -> str | None:
+    """Why a folder is too wide for this service to read from (None: it is not):
+    the top of the disk or one step below it, a home folder or above, a system folder."""
+    p = Path(folder).expanduser().resolve()
+    home = Path.home().resolve()
+    if len(p.parts) < 3:
+        return f"{p} is too near the top of the disk"
+    if p == home or p in home.parents:
+        return f"{p} is a home folder (or above one)"
+    if any(str(p) == s or str(p).startswith(s + "/") for s in SYSTEM):
+        return f"{p} is a system folder"
+    return None
+
+
+def holds_xcfg(folder: str) -> bool:
+    """A configurefiles/ folder: an .xcfg in it, or in its describe/ / configure/ / prepare/."""
+    p = Path(folder)
+    return any(any(d.glob("*.xcfg")) for d in (p, p / "describe", p / "configure", p / "prepare") if d.is_dir())
+
+
 def validate(values: dict) -> dict:
     """The values cleaned, or ValueError naming what is wrong."""
     out = {**current(), **{k: v for k, v in values.items() if k in DEFAULTS}}
@@ -82,6 +108,11 @@ def validate(values: dict) -> dict:
         folder = str(Path(folder).expanduser().resolve())
         if not Path(folder).is_dir():
             raise ValueError(f"{folder} is not a folder on this machine")
+        why = too_broad(folder)
+        if why:
+            raise ValueError(f"configuration folder: {why}; pick the configurefiles/ folder itself")
+        if not holds_xcfg(folder):
+            raise ValueError(f"configuration folder: {folder} holds no .xcfg file (nor its describe/, configure/)")
     out["config_dir"] = folder
     return out
 
