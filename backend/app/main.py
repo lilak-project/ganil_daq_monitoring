@@ -114,6 +114,11 @@ if runlink.link is not None:
 app.include_router(elog.router)
 
 
+#: Why GANIL asks the portal to reach its folders (lilak_portal_auth.reach): shown to the manager who approves.
+FILES_WHY = ("GANIL DAQ Control: pick the experiment's acquisition folder and the ECC configuration "
+             "folder (configurefiles/) in Settings; folders only, for who controls the DAQ")
+
+
 def _file_roots() -> list[str]:
     """What the file window (lilak_daq.files, neon_ui FileDialog) may show: the
     experiments, DAQHOME (configurefiles/ is in it), and the configuration folder
@@ -131,8 +136,12 @@ try:
     from lilak_daq.files import make_router as _files_router
     from . import config as _config
 
-    # The host's folders: only who may control (access.require_control), whatever files.py checks itself.
-    app.include_router(_files_router(roots=_file_roots, patterns=[], store=_config.DATA_DIR / "files"),
+    # The host's folders: only who may control this DAQ (a manager or this service's admin) --
+    # files.py asks `allow`, and the mount checks the same again. Each root this machine shows
+    # must be approved in the portal as an outside path, asked for with FILES_WHY.
+    app.include_router(_files_router(roots=_file_roots, patterns=[], store=_config.DATA_DIR / "files",
+                                     allow=lambda request: bool(access.who(request).get("control")),
+                                     why=FILES_WHY),
                        dependencies=[Depends(_controller)])
 except ImportError:                                  # lilak_daq too old: no file window, paths typed
     log.warning("lilak_daq.files not found: no file window")

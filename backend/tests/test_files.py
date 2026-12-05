@@ -118,8 +118,32 @@ def test_who_may_read():
         assert c.get("/api/logs").status_code == 200                # signed in: reads
         access.who = lambda request: {"control": False}
         assert c.get("/api/files").status_code == 403                # but not the host's folders
+        # This service's admin (control, not a portal manager) gets in: files.py asks GANIL's
+        # own check (allow=), not "manager only". Each root still needs the portal's approval.
+        import lilak_daq.files as files
+        import lilak_portal_auth
         access.who = lambda request: {"control": True}
-        assert c.get("/api/files").status_code != 403
+        asked = []
+        saved_reach = getattr(lilak_portal_auth, "reach", None)
+        lilak_portal_auth.reach = lambda root, why: asked.append(why) or True
+        saved_auth = (getattr(lilak_portal_auth, "identity", None), getattr(lilak_portal_auth, "is_manager", None))
+        lilak_portal_auth.identity = lambda request, auth: {"authenticated": True, "email": "admin@x"}
+        lilak_portal_auth.is_manager = lambda me: False
+        saved_under = files._under_portal
+        files._under_portal = lambda: True
+        cfg = tempfile.mkdtemp()                                       # a root to show: a configuration folder
+        open(os.path.join(cfg, "configure-A.xcfg"), "w").write("<Setup/>")
+        saved_cfg, rcc.config.CONFIG_DIR = rcc.config.CONFIG_DIR, cfg
+        try:
+            r = c.get("/api/files")
+            assert r.status_code == 200, (r.status_code, r.text)
+            assert asked and asked[0] == main.FILES_WHY                # the reason sent with each root
+        finally:
+            rcc.config.CONFIG_DIR = saved_cfg
+            files._under_portal = saved_under
+            lilak_portal_auth.identity, lilak_portal_auth.is_manager = saved_auth
+            if saved_reach is not None:
+                lilak_portal_auth.reach = saved_reach
     finally:
         access.UNDER_PORTAL, access._identity, access.who = saved
 
