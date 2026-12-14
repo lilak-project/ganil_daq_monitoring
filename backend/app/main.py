@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import access, elog, logs, rcc, runlink, settings, timed
+from . import access, elog, logs, mch, rcc, runlink, settings, timed
 from .config import BROADCAST_INTERVAL, DEFAULT_RUN_LIMIT, STATIC_DIR
 from .monitor import monitor
 
@@ -214,6 +214,25 @@ async def command(verb: str, request: Request) -> dict:
         # Init has no line there, so it is announced as it is sent.
         runlink.link.announce("init", (result.get("rcc") or {}).get("run_number"))
     return result
+
+
+@app.get("/api/mch", tags=["control"], summary="The CoBo boards in the crate and their state (MCH)", dependencies=READ)
+async def mch_view() -> dict:
+    return await run_in_threadpool(mch.view)
+
+
+@app.post("/api/mch/reboot", tags=["control"], summary="Reboot one CoBo: deactivate, then activate, at the MCH")
+async def mch_reboot(body: dict, request: Request) -> dict:
+    """{slot}. Never while a run goes; only a slot the MCH lists as a CoBo."""
+    caller = await run_in_threadpool(access.who, request)
+    code = ((rcc.watch.last() or {}).get("state") or {}).get("code")
+    try:
+        return await run_in_threadpool(mch.reboot, int(body.get("slot", 0)), caller.get("name") or "standalone",
+                                       code in (timed.RUNNING, timed.PAUSED))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="slot: a number") from None
+    except mch.MchError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from None
 
 
 @app.post("/api/timed", tags=["control"], summary="Start a run that stops itself (or time the run going)")

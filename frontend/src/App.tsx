@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Brand, Choice, Tabs, Hold, NoticeLine, Panel, Readout, Screen, Spacer, StateDot, Tag, ThemeSwitch } from "@neon"
 import { RunControl, type Rcc } from "./RunControl"
+import { Cobos } from "./Cobos"
 import { Settings } from "./Settings"
 import { History } from "./History"
 import { DaqLogs } from "./DaqLogs"
@@ -305,6 +306,7 @@ export default function App() {
             onOpenConfig={(which) => setTab(which)}
             compact={logsBig}
           />
+          {logsBig ? null : <Cobos control={control} running={[3, 4].includes(status?.rcc?.state?.code ?? 0)} />}
         </div>
 
         {/* The DAQ's own logs, a tab each (Recent runs moved to History). */}
