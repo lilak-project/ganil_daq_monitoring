@@ -27,7 +27,8 @@ export function Cobos({ control, running }: { control: boolean; running: boolean
     return () => clearInterval(timer)
   }, [load])
 
-  if (!mch?.enabled) return null
+  if (!mch) return <Panel title="CoBo boards"><div className="faint">asking the MCH…</div></Panel>
+  if (!mch.enabled) return <Panel title="CoBo boards"><div className="faint">No MCH is set for this service (GANIL_MCH_URL).</div></Panel>
 
   const reboot = async (b: Board) => {
     setBusy(b.slot)

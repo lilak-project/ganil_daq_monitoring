@@ -10,7 +10,7 @@ page does; this module sends only three of those:
 * `deactivate` then `activate` -- the reboot, as the page's FRU Hotswap does it:
   the board is switched off, waited for at M1, switched on, waited for at M4.
 
-Boards are found again from `list_sdr` (cached a minute), so a board moved to
+Boards are found again from `list_sdr` (cached five minutes; a reboot reads it again), so a board moved to
 another slot is found where it is; a reboot is only sent to a slot found there.
 Never while a run is going. Every reboot is one line in the audit (rcc.record).
 
@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 MCH_URL = os.environ.get("GANIL_MCH_URL", "").rstrip("/")
 BOARD_NAME = os.environ.get("GANIL_MCH_COBO_NAME", "CM044")
@@ -82,7 +83,7 @@ def _state(addr: str, fru: int) -> tuple[str, str, str | None]:
 def boards(fresh: bool = False) -> list[dict]:
     """The CoBo boards the MCH lists: slot, IPMB address, FRU, name."""
     global _found
-    if not fresh and time.time() - _found[0] < 60:
+    if not fresh and time.time() - _found[0] < 300:
         return _found[1]
     found = []
     for line in _get(command="list_sdr").splitlines():
@@ -105,11 +106,12 @@ def view() -> dict:
     if not enabled():
         return {"enabled": False, "boards": []}
     try:
-        out = []
-        for b in boards():
-            code, word, instance = _state(b["addr"], b["fru"])
-            out.append({**b, "state": code, "state_text": word, "busy": _busy.get(b["slot"]),
-                        "checked": instance == b["instance"]})
+        found = boards()
+        # One state is a second at the MCH: asked a few at a time, not one after another.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            states = list(pool.map(lambda b: _state(b["addr"], b["fru"]), found))
+        out = [{**b, "state": code, "state_text": word, "busy": _busy.get(b["slot"]), "checked": instance == b["instance"]}
+               for b, (code, word, instance) in zip(found, states)]
         return {"enabled": True, "url": MCH_URL, "boards": out, "error": None}
     except MchError as err:
         return {"enabled": True, "url": MCH_URL, "boards": [], "error": str(err)}

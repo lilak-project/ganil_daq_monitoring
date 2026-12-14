@@ -79,7 +79,7 @@ export default function App() {
   })
   const control = mayControl && chosen === "control"
   // The tab is in the address (#configure …), so a reload stays on it.
-  const TABS = ["run", "configure", "rcc", "ecc", "history", "settings"]
+  const TABS = ["run", "configure", "rcc", "ecc", "cobo", "history", "settings"]
   // and in this browser's storage too: the portal reloads the frame without the address's #.
   const [tab, setTabState] = useState(() => {
     let h = window.location.hash.slice(1)
@@ -194,6 +194,7 @@ export default function App() {
               { value: "configure", label: "Configure" },
               { value: "rcc", label: "RCC config" },
               { value: "ecc", label: "ECC config" },
+              { value: "cobo", label: "CoBo" },
               { value: "history", label: "History", state: attempts.length ? `${attempts.length} runs` : undefined },
               ...(control ? [{ value: "settings", label: "Settings" }] : []),
             ]}
@@ -227,7 +228,7 @@ export default function App() {
         </>
       }
     >
-      {showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
+      {tab === "cobo" ? <Cobos control={control} running={[3, 4].includes(status?.rcc?.state?.code ?? 0)} /> : showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
         {/* One screen: the run now and the run control side by side, the
             runs below them taking whatever height is left. */}
         <div className="gn-top">
@@ -306,7 +307,6 @@ export default function App() {
             onOpenConfig={(which) => setTab(which)}
             compact={logsBig}
           />
-          {logsBig ? null : <Cobos control={control} running={[3, 4].includes(status?.rcc?.state?.code ?? 0)} />}
         </div>
 
         {/* The DAQ's own logs, a tab each (Recent runs moved to History). */}
