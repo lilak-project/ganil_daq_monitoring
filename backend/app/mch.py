@@ -36,6 +36,8 @@ TIMEOUT = float(os.environ.get("GANIL_MCH_TIMEOUT", "10"))
 OFF_WAIT = float(os.environ.get("GANIL_MCH_OFF_WAIT", "30"))
 ON_WAIT = float(os.environ.get("GANIL_MCH_ON_WAIT", "90"))
 STEP = float(os.environ.get("GANIL_MCH_STEP", "2"))
+#: How often the states are read again while the CoBo tab is open.
+REFRESH = float(os.environ.get("GANIL_MCH_REFRESH", "5"))
 
 _lock = threading.Lock()                     # one reboot at a time
 _found: tuple[float, list[dict]] = (0.0, [])
@@ -101,20 +103,47 @@ def boards(fresh: bool = False) -> list[dict]:
     return found
 
 
-def view() -> dict:
-    """Every CoBo with its state, as the page draws it."""
-    if not enabled():
-        return {"enabled": False, "boards": []}
+def _read() -> dict:
     try:
         found = boards()
-        # One state is a second at the MCH: asked a few at a time, not one after another.
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        # The MCH answers one at a time (a second a board): a few asked at once at most.
+        with ThreadPoolExecutor(max_workers=2) as pool:
             states = list(pool.map(lambda b: _state(b["addr"], b["fru"]), found))
-        out = [{**b, "state": code, "state_text": word, "busy": _busy.get(b["slot"]), "checked": instance == b["instance"]}
+        out = [{**b, "state": code, "state_text": word, "checked": instance == b["instance"]}
                for b, (code, word, instance) in zip(found, states)]
-        return {"enabled": True, "url": MCH_URL, "boards": out, "error": None}
+        return {"enabled": True, "url": MCH_URL, "boards": out, "error": None, "at": time.time()}
     except MchError as err:
-        return {"enabled": True, "url": MCH_URL, "boards": [], "error": str(err)}
+        return {"enabled": True, "url": MCH_URL, "boards": [], "error": str(err), "at": time.time()}
+
+
+_last: dict | None = None
+_asked = 0.0
+_reader: threading.Thread | None = None
+
+
+def _keep_reading() -> None:
+    """Re-read the MCH while someone is looking (asked in the last minute), then stop."""
+    global _last, _reader
+    while time.time() - _asked < 60:
+        _last = _read()
+        time.sleep(REFRESH)
+    _reader = None
+
+
+def view() -> dict:
+    """Every CoBo with its state, as the page draws it. The MCH takes seconds to
+    answer, so this is the last reading (kept fresh in the background while the
+    tab is open); only the first call of a while waits for one."""
+    global _asked, _reader, _last
+    if not enabled():
+        return {"enabled": False, "boards": []}
+    _asked = time.time()
+    if _last is None or time.time() - _last["at"] > 120:
+        _last = _read()
+    if _reader is None:
+        _reader = threading.Thread(target=_keep_reading, name="mch-read", daemon=True)
+        _reader.start()
+    return {**_last, "boards": [{**b, "busy": _busy.get(b["slot"])} for b in _last["boards"]]}
 
 
 def _wait(b: dict, want: str, seconds: float) -> str:

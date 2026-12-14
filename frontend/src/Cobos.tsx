@@ -23,7 +23,7 @@ export function Cobos({ control, running }: { control: boolean; running: boolean
   }, [])
   useEffect(() => {
     load()
-    const timer = setInterval(load, 10000)
+    const timer = setInterval(load, 5000)
     return () => clearInterval(timer)
   }, [load])
 
