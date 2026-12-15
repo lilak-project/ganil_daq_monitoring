@@ -67,6 +67,15 @@ class RCCError(RuntimeError):
 
 
 def gates(now: dict) -> dict:
+    """`_plain_gates`, and nothing but Stop while a CoBo command goes at the MCH (mch.busy)."""
+    from . import mch
+    if mch.busy():
+        busy = "a CoBo is being switched at the MCH: wait for it"
+        return {v: (_plain_gates(now).get(v) if v == "stop" else busy) for v in ALLOWED}
+    return _plain_gates(now)
+
+
+def _plain_gates(now: dict) -> dict:
     """For every command, why it cannot be sent now (None: it can).
 
     The interlock asked for after an accident (2026-12-02), judged on what the
@@ -297,6 +306,23 @@ class Watch:
         for name in names:
             call("rccStorageOn" if want else "rccStorageOff", timeout=config.RCC_COMMAND_TIMEOUT, name=name)
         return f"storage {'on' if want else 'off'}: {', '.join(names) or 'already'}"
+
+    @property
+    def lock(self) -> threading.Lock:
+        """Held while a command is sent; mch takes it to read the state afresh before a CoBo command."""
+        return self._command_lock
+
+    def not_broken_up(self) -> str | None:
+        """Read now (not the last reading): why the DAQ is not broken up, or None if it is."""
+        now = self.read()
+        if not now.get("reachable"):
+            return "the run control does not answer"
+        st = now["state"]
+        if st["transition"]:
+            return "the run control is in a transition"
+        if st["code"] not in (OFFLINE, IDLE):
+            return f"the DAQ is {st['name']}, not broken up"
+        return None
 
     def start(self) -> None:
         if self._thread is None:

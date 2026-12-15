@@ -225,10 +225,8 @@ async def mch_view() -> dict:
 async def mch_reboot(body: dict, request: Request) -> dict:
     """{slot}. Never while a run goes; only a slot the MCH lists as a CoBo."""
     caller = await run_in_threadpool(access.who, request)
-    code = ((rcc.watch.last() or {}).get("state") or {}).get("code")
     try:
-        return await run_in_threadpool(mch.reboot, int(body.get("slot", 0)), caller.get("name") or "standalone",
-                                       code not in (rcc.OFFLINE, rcc.IDLE))
+        return await run_in_threadpool(mch.reboot, int(body.get("slot", 0)), caller.get("name") or "standalone", rcc.watch)
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="slot: a number") from None
     except mch.MchError as err:
@@ -238,9 +236,8 @@ async def mch_reboot(body: dict, request: Request) -> dict:
 @app.post("/api/mch/reboot-all", tags=["control"], summary="Reboot every CoBo: all deactivated, then all activated")
 async def mch_reboot_all(request: Request) -> dict:
     caller = await run_in_threadpool(access.who, request)
-    code = ((rcc.watch.last() or {}).get("state") or {}).get("code")
     try:
-        return await run_in_threadpool(mch.reboot_all, caller.get("name") or "standalone", code not in (rcc.OFFLINE, rcc.IDLE))
+        return await run_in_threadpool(mch.reboot_all, caller.get("name") or "standalone", rcc.watch)
     except mch.MchError as err:
         raise HTTPException(status_code=409, detail=str(err)) from None
 
@@ -249,11 +246,9 @@ async def mch_reboot_all(request: Request) -> dict:
 async def mch_switch(body: dict, request: Request) -> dict:
     """{on: true|false, slot: n} or {on, all: true}. Deactivate is refused while a run goes."""
     caller = await run_in_threadpool(access.who, request)
-    code = ((rcc.watch.last() or {}).get("state") or {}).get("code")
     try:
         slot = None if body.get("all") is True else int(body["slot"])
-        return await run_in_threadpool(mch.switch, slot, bool(body.get("on")), caller.get("name") or "standalone",
-                                       code not in (rcc.OFFLINE, rcc.IDLE))
+        return await run_in_threadpool(mch.switch, slot, bool(body.get("on")), caller.get("name") or "standalone", rcc.watch)
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="{on, slot} or {on, all: true}") from None
     except mch.MchError as err:

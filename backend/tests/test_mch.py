@@ -31,6 +31,22 @@ WORDS = {"M1": "Inactive", "M4": "Active"}
 STATES = {6: "M1", 8: "M4", 11: "M4"}
 SENT: list[dict] = []
 STICK = set()          # FRUs that ignore deactivate
+FAIL = set()           # FRUs whose state the MCH stops answering once they are off
+
+
+class Daq:
+    """Stands in for rcc.watch: its state is read afresh, under its command lock."""
+
+    def __init__(self, why):
+        self.why, self.lock, self.asked = why, threading.Lock(), 0
+
+    def not_broken_up(self):
+        assert self.lock.locked(), "the state must be read under the command lock"
+        self.asked += 1
+        return self.why
+
+
+RUN, IDLE = Daq("the DAQ is RUNNING, not broken up"), Daq(None)
 
 
 class Mch(BaseHTTPRequestHandler):
@@ -49,6 +65,10 @@ class Mch(BaseHTTPRequestHandler):
                 if not (cmd == "deactivate" and fru in STICK):
                     STATES[fru] = "M1" if cmd == "deactivate" else "M4"
             st = STATES.get(fru, "M0")
+            if fru in FAIL and st == "M1":
+                self.send_response(500)
+                self.end_headers()
+                return
             body = (f"<html><pre><hr>\n({q['param_a']}, FRU# {fru:02d})\n\tDevice Name      : \"CM044\"\n"
                     f"\tDevice Entity ID/Instance (0xc1, 0x{0x60 + fru - 4:02x})\n"
                     f"\tFRU State        : {st} ({WORDS.get(st, 'x')}) Previously at M3 (Activation in Progress)\n</pre></html>")
@@ -79,33 +99,61 @@ def test_mch():
     v = mch.view()
     assert [(b["slot"], b["fru"], b["name"], b["state"], b["checked"]) for b in v["boards"]] == [
         (2, 6, "AMC02", "M1", True), (4, 8, "CoBo[0]", "M4", True), (7, 11, "AMC07", "M4", True)], v
-    refused(mch.reboot, 4, "t", True, why="not broken up")
-    refused(mch.reboot, 5, "t", False, why="no CM044 in slot 5")
-    refused(mch.reboot, 31, "t", False, why="no CM044")              # the MUTANT is not a CoBo
-    r = mch.reboot(4, "t", False)
+    refused(mch.reboot, 4, "t", RUN, why="Stop and Breakup first")
+    refused(mch.reboot, 5, "t", IDLE, why="no CM044 in slot 5")
+    refused(mch.reboot, 31, "t", IDLE, why="no CM044")              # the MUTANT is not a CoBo
+    r = mch.reboot(4, "t", IDLE)
     assert r["ok"] and r["states"][4] == "M4", r
     assert SENT == [{"cmd": "deactivate", "fru": 8, "addr": "0x82"}, {"cmd": "activate", "fru": 8, "addr": "0x82"}]
-    r = mch.reboot(2, "t", False)                                     # an inactive board: off (already), on
+    r = mch.reboot(2, "t", IDLE)                                     # an inactive board: off (already), on
     assert r["ok"] and STATES[6] == "M4"
     mch.OFF_WAIT = 0.3
     STICK.add(11)
     SENT.clear()
-    r = mch.reboot(7, "t", False)                                     # never reached M1: not switched on
+    r = mch.reboot(7, "t", IDLE)                                     # never reached M1: not switched on
     assert not r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"], (r, SENT)
     STICK.clear()
     SENT.clear()
-    refused(mch.reboot_all, "t", True, why="not broken up")
-    r = mch.reboot_all("t", False)                                    # all off first, then all on
+    refused(mch.reboot_all, "t", RUN, why="Stop and Breakup first")
+    r = mch.reboot_all("t", IDLE)                                    # all off first, then all on
     assert r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"] * 3 + ["activate"] * 3, SENT
     assert all(STATES[f] == "M4" for f in (6, 8, 11))
     SENT.clear()
-    refused(mch.switch, 4, False, "t", True, why="not broken up")    # no Deactivate during a run
-    r = mch.switch(4, False, "t", False)
+    refused(mch.switch, 4, False, "t", RUN, why="Stop and Breakup first")    # no Deactivate during a run
+    r = mch.switch(4, False, "t", IDLE)
     assert r["ok"] and STATES[8] == "M1" and SENT == [{"cmd": "deactivate", "fru": 8, "addr": "0x82"}], (r, SENT)
-    r = mch.switch(None, True, "t", True)                             # Activate is allowed during a run
+    r = mch.switch(None, True, "t", RUN)                             # Activate is allowed during a run
     assert r["ok"] and [x["cmd"] for x in SENT[1:]] == ["activate"] * 3 and STATES[8] == "M4"
-    refused(mch.switch, 5, True, "t", False, why="slot 5")
+    refused(mch.switch, 5, True, "t", IDLE, why="slot 5")
+    assert RUN.asked == 3 and IDLE.asked > 0                         # read afresh each time (On asks nothing)
+
+    # While a CoBo command goes, the run control takes nothing but Stop.
+    mch._take("t", "x", IDLE, True)
+    try:
+        g = rcc.gates({"reachable": False, "error": "down"})
+        assert "CoBo" in g["init"] and "CoBo" in g["start"] and g["stop"] == "down", g
+        refused(mch.reboot, 4, "t", IDLE, why="Another CoBo command")
+    finally:
+        mch._release()
+    assert "CoBo" not in rcc.gates({"reachable": False, "error": "down"})["init"]
+
+    # The MCH fails half way: every board sent deactivate is sent activate again, and the audit names them.
+    FAIL.add(8)
+    SENT.clear()
+    try:
+        mch.reboot_all("t", IDLE)
+    except mch.MchError as err:
+        # CoBo[0]'s answer fails: AMC07 is not touched, the two sent deactivate are sent activate
+        assert "deactivate was sent to AMC02, CoBo[0]; activate sent again to AMC02, CoBo[0]" in str(err), err
+    else:
+        raise AssertionError("no error")
+    assert [(x["cmd"], x["fru"]) for x in SENT] == [("deactivate", 6), ("deactivate", 8), ("activate", 6), ("activate", 8)], SENT
+    assert not mch.busy()
+    FAIL.clear()
     lines = [a for a in rcc.audit(50) if "cobo-reboot" in a.get("command", "")]
+    rescued = [a for a in lines if "activate sent again to AMC02, CoBo[0]" in a["reply"]]
+    assert len(rescued) == 1 and not rescued[0]["ok"], lines
+    lines = [a for a in lines if a not in rescued]
     assert len(lines) == 6 and [a["ok"] for a in lines].count(True) == 3, lines
 
 
