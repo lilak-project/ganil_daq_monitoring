@@ -19,7 +19,9 @@ by `docker exec`, which leaves zombies in the container (below). A command is
 sent only from a state it is valid in (Start from READY, Stop from RUNNING or
 PAUSED, Init from OFFLINE/IDLE/READY, storage from READY), and every command
 and settings change is a line in `data/audit.jsonl`. Without a DAQ:
-`python3 tools/fake_rcc.py 16914` and `RCC_PORT=16914`.
+`python3 tools/fake_rcc.py 16914` and `RCC_PORT=16914`, or a whole pretend DAQ
+(run control, logs, a growing data file, the eleven components):
+`python3 tools/dummy_daq.py <experiment folder> [port] [configurefiles]`.
 
 **Settings** (Control → Settings) pick the experiment — any folder beside the
 current one with `acquisition/log` in it — and the RCC's host, port and polling

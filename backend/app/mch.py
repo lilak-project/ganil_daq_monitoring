@@ -12,7 +12,7 @@ page does; this module sends only three of those:
 
 Boards are found again from `list_sdr` (cached five minutes; a reboot reads it again), so a board moved to
 another slot is found where it is; a reboot is only sent to a slot found there.
-Never while a run is going. Every reboot is one line in the audit (rcc.record).
+Off and Reboot only when run control answers and says broken up (OFFLINE / IDLE). Every reboot is one line in the audit (rcc.record).
 
 Set GANIL_MCH_URL (e.g. http://192.168.40.250:8080) to switch this on;
 GANIL_MCH_NAMES ("2=CoBo[0],4=CoBo[1]") names slots as the DAQ calls them.
@@ -130,6 +130,12 @@ def _keep_reading() -> None:
     _reader = None
 
 
+def _forget() -> None:
+    """After a command the last reading is stale: the next view reads the MCH again."""
+    global _last
+    _last = None
+
+
 def view() -> dict:
     """Every CoBo with its state, as the page draws it. The MCH takes seconds to
     answer, so this is the last reading (kept fresh in the background while the
@@ -157,41 +163,114 @@ def _wait(b: dict, want: str, seconds: float) -> str:
     return code
 
 
-def reboot(slot: int, who: str, run_going: bool) -> dict:
-    """Deactivate, wait for M1, activate, wait for M4. Refused while a run goes."""
+def _checked(board: dict) -> str:
+    code, _, instance = _state(board["addr"], board["fru"])
+    if instance != board["instance"]:
+        raise MchError(f"FRU {board['fru']} at {board['addr']} is not the board in slot {board['slot']}; nothing sent.")
+    return code
+
+
+def _cycle(found: list[dict], who: str, label: str) -> dict:
+    """Switch every board off, wait for M1, switch those on again, wait for M4.
+    A board that does not reach M1 is not switched on (it says so)."""
+    from .rcc import record
+
+    if not _lock.acquire(blocking=False):
+        raise MchError("Another CoBo reboot is going; wait for it.")
+    try:
+        was = {b["slot"]: _checked(b) for b in found}
+        for b in found:
+            _busy[b["slot"]] = "switching off"
+            _get(command="deactivate", param_a=b["addr"], param_f=str(b["fru"]))
+        off = {b["slot"]: _wait(b, "M1", OFF_WAIT) for b in found}
+        back = [b for b in found if off[b["slot"]] == "M1"]
+        for b in back:
+            _busy[b["slot"]] = "switching on"
+            _get(command="activate", param_a=b["addr"], param_f=str(b["fru"]))
+        on = {b["slot"]: _wait(b, "M4", ON_WAIT) for b in back}
+        parts = []
+        for b in found:
+            s = b["slot"]
+            if off[s] != "M1":
+                parts.append(f"{b['name']} did not switch off (now {off[s]}), left as it is")
+            elif on[s] != "M4":
+                parts.append(f"{b['name']} switched on but is at {on[s]}, not M4")
+            else:
+                parts.append(f"{b['name']}: off, then on")
+        ok = all(on.get(b["slot"]) == "M4" for b in found)
+        reply = "; ".join(parts)
+        record(who, label, ok, reply + " -- was " + ", ".join(f"{b['name']} {was[b['slot']]}" for b in found))
+        return {"ok": ok, "boards": found, "states": on, "reply": reply}
+    except MchError as err:
+        record(who, label, False, str(err))
+        raise
+    finally:
+        for b in found:
+            _busy.pop(b["slot"], None)
+        _lock.release()
+        _forget()
+
+
+def switch(slot: int | None, on: bool, who: str, run_going: bool) -> dict:
+    """Only one half: Activate (on) or Deactivate (off), one board or every board
+    (slot None), waiting for M4 or M1. Deactivate is refused while a run goes."""
+    from .rcc import record
+
+    verb = "activate" if on else "deactivate"
+    label = f"cobo-{verb} " + ("all" if slot is None else f"slot {slot}")
+    _refuse_if_running(who, label, run_going and not on)
+    found = boards(fresh=True)
+    if slot is not None:
+        found = [b for b in found if b["slot"] == slot]
+    if not found:
+        raise MchError(f"The MCH lists no {BOARD_NAME}" + ("" if slot is None else f" in slot {slot}") + ".")
+    want = "M4" if on else "M1"
+    if not _lock.acquire(blocking=False):
+        raise MchError("Another CoBo command is going; wait for it.")
+    try:
+        for b in found:
+            _checked(b)
+        for b in found:
+            _busy[b["slot"]] = "switching on" if on else "switching off"
+            _get(command=verb, param_a=b["addr"], param_f=str(b["fru"]))
+        got = {b["slot"]: _wait(b, want, ON_WAIT if on else OFF_WAIT) for b in found}
+        ok = all(v == want for v in got.values())
+        reply = "; ".join(f"{b['name']}: {got[b['slot']]}" + ("" if got[b["slot"]] == want else f" (not {want})") for b in found)
+        record(who, label, ok, reply)
+        return {"ok": ok, "states": got, "reply": f"{verb}: {reply}"}
+    except MchError as err:
+        record(who, label, False, str(err))
+        raise
+    finally:
+        for b in found:
+            _busy.pop(b["slot"], None)
+        _lock.release()
+        _forget()
+
+
+def _refuse_if_running(who: str, label: str, run_going: bool) -> None:
     from .rcc import record
 
     if not enabled():
         raise MchError("no MCH is set for this service (GANIL_MCH_URL)")
     if run_going:
-        record(who, f"cobo-reboot slot {slot}", False, "refused: a run is going")
-        raise MchError("A run is going: stop it before rebooting a CoBo.")
+        record(who, label, False, "refused: the DAQ is not broken up")
+        raise MchError("The DAQ is not broken up (or run control does not answer): Stop and Breakup first, then switch a CoBo off or reboot it.")
+
+
+def reboot(slot: int, who: str, run_going: bool) -> dict:
+    """One board: deactivate, wait for M1, activate, wait for M4. Refused while a run goes."""
+    _refuse_if_running(who, f"cobo-reboot slot {slot}", run_going)
     board = next((b for b in boards(fresh=True) if b["slot"] == slot), None)
     if board is None:
         raise MchError(f"The MCH lists no {BOARD_NAME} in slot {slot}.")
-    code, _, instance = _state(board["addr"], board["fru"])
-    if instance != board["instance"]:
-        raise MchError(f"FRU {board['fru']} at {board['addr']} is not the board in slot {slot}; nothing sent.")
-    if not _lock.acquire(blocking=False):
-        raise MchError("Another CoBo is being rebooted; wait for it.")
-    label = f"cobo-reboot {board['name']} (slot {slot})"
-    try:
-        _busy[slot] = "switching off"
-        _get(command="deactivate", param_a=board["addr"], param_f=str(board["fru"]))
-        off = _wait(board, "M1", OFF_WAIT)
-        if off != "M1":
-            record(who, label, False, f"did not switch off (state {off}); not switched on again")
-            return {"ok": False, "board": board, "state": off, "reply": f"{board['name']} did not reach M1 (now {off})."}
-        _busy[slot] = "switching on"
-        _get(command="activate", param_a=board["addr"], param_f=str(board["fru"]))
-        on = _wait(board, "M4", ON_WAIT)
-        ok = on == "M4"
-        reply = f"{board['name']}: off, then on ({on})" if ok else f"{board['name']} switched on but is at {on}, not M4"
-        record(who, label, ok, reply + f" -- was {code}")
-        return {"ok": ok, "board": board, "state": on, "reply": reply}
-    except MchError as err:
-        record(who, label, False, str(err))
-        raise
-    finally:
-        _busy.pop(slot, None)
-        _lock.release()
+    return _cycle([board], who, f"cobo-reboot {board['name']} (slot {slot})")
+
+
+def reboot_all(who: str, run_going: bool) -> dict:
+    """Every CoBo the MCH lists, together: all off, then all on."""
+    _refuse_if_running(who, "cobo-reboot all", run_going)
+    found = boards(fresh=True)
+    if not found:
+        raise MchError(f"The MCH lists no {BOARD_NAME}.")
+    return _cycle(found, who, "cobo-reboot all (" + ", ".join(b["name"] for b in found) + ")")

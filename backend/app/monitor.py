@@ -484,8 +484,7 @@ def _scan_processes() -> list[dict]:
     try:
         entries = [p for p in proc.iterdir() if p.name.isdigit()]
     except OSError:
-        return [{"label": label, "match": match, "running": False, "pid": None}
-                for label, match in config.DAQ_PROCESSES]
+        return _scan_ps()                 # no /proc (a Mac): ask ps
 
     for entry in entries:
         try:
@@ -510,6 +509,21 @@ def _scan_processes() -> list[dict]:
     return [running.get(label, {"label": label, "match": match, "running": False,
                                 "pid": None, "since": None})
             for label, match in config.DAQ_PROCESSES]
+
+
+def _scan_ps() -> list[dict]:
+    """The same answer from `ps`, for a machine without /proc (a Mac running tools/dummy_daq.py)."""
+    import subprocess
+
+    try:
+        lines = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=5).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        lines = []
+    out = []
+    for label, match in config.DAQ_PROCESSES:
+        pid = next((int(line.split()[0]) for line in lines if match in line), None)
+        out.append({"label": label, "match": match, "running": pid is not None, "pid": pid, "since": None})
+    return out
 
 
 #: One watcher per process, as the routers and the elog module both reach for it.

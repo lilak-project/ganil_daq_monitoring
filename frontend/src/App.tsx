@@ -198,7 +198,7 @@ export default function App() {
               { value: "history", label: "History", state: attempts.length ? `${attempts.length} runs` : undefined },
               ...(control ? [{ value: "settings", label: "Settings" }] : []),
             ]}
-            value={showSettings || showHistory || showConfig || showConfigure ? tab : "run"}
+            value={showSettings || showHistory || showConfig || showConfigure || tab === "cobo" ? tab : "run"}
             onChange={setTab}
           />
           {/* The experiment in use, as a fact (a tag, not a tab): its whole path is in the tooltip and in Settings. */}
@@ -228,7 +228,7 @@ export default function App() {
         </>
       }
     >
-      {tab === "cobo" ? <Cobos control={control} running={[3, 4].includes(status?.rcc?.state?.code ?? 0)} /> : showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
+      {tab === "cobo" ? <Cobos control={control} running={![0, 1].includes(status?.rcc?.state?.code ?? -1)} /> : showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
         {/* One screen: the run now and the run control side by side, the
             runs below them taking whatever height is left. */}
         <div className="gn-top">

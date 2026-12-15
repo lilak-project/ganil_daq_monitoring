@@ -79,11 +79,11 @@ def test_mch():
     v = mch.view()
     assert [(b["slot"], b["fru"], b["name"], b["state"], b["checked"]) for b in v["boards"]] == [
         (2, 6, "AMC02", "M1", True), (4, 8, "CoBo[0]", "M4", True), (7, 11, "AMC07", "M4", True)], v
-    refused(mch.reboot, 4, "t", True, why="run is going")
+    refused(mch.reboot, 4, "t", True, why="not broken up")
     refused(mch.reboot, 5, "t", False, why="no CM044 in slot 5")
     refused(mch.reboot, 31, "t", False, why="no CM044")              # the MUTANT is not a CoBo
     r = mch.reboot(4, "t", False)
-    assert r["ok"] and r["state"] == "M4", r
+    assert r["ok"] and r["states"][4] == "M4", r
     assert SENT == [{"cmd": "deactivate", "fru": 8, "addr": "0x82"}, {"cmd": "activate", "fru": 8, "addr": "0x82"}]
     r = mch.reboot(2, "t", False)                                     # an inactive board: off (already), on
     assert r["ok"] and STATES[6] == "M4"
@@ -92,8 +92,21 @@ def test_mch():
     SENT.clear()
     r = mch.reboot(7, "t", False)                                     # never reached M1: not switched on
     assert not r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"], (r, SENT)
+    STICK.clear()
+    SENT.clear()
+    refused(mch.reboot_all, "t", True, why="not broken up")
+    r = mch.reboot_all("t", False)                                    # all off first, then all on
+    assert r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"] * 3 + ["activate"] * 3, SENT
+    assert all(STATES[f] == "M4" for f in (6, 8, 11))
+    SENT.clear()
+    refused(mch.switch, 4, False, "t", True, why="not broken up")    # no Deactivate during a run
+    r = mch.switch(4, False, "t", False)
+    assert r["ok"] and STATES[8] == "M1" and SENT == [{"cmd": "deactivate", "fru": 8, "addr": "0x82"}], (r, SENT)
+    r = mch.switch(None, True, "t", True)                             # Activate is allowed during a run
+    assert r["ok"] and [x["cmd"] for x in SENT[1:]] == ["activate"] * 3 and STATES[8] == "M4"
+    refused(mch.switch, 5, True, "t", False, why="slot 5")
     lines = [a for a in rcc.audit(50) if "cobo-reboot" in a.get("command", "")]
-    assert len(lines) == 4 and [a["ok"] for a in lines].count(True) == 2, lines
+    assert len(lines) == 6 and [a["ok"] for a in lines].count(True) == 3, lines
 
 
 if __name__ == "__main__":
