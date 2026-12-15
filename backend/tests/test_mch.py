@@ -32,6 +32,7 @@ STATES = {6: "M1", 8: "M4", 11: "M4"}
 SENT: list[dict] = []
 STICK = set()          # FRUs that ignore deactivate
 FAIL = set()           # FRUs whose state the MCH stops answering once they are off
+CUT = set()            # what the MCH answers cut short (http.client.IncompleteRead): "sdr", or a FRU once off
 
 
 class Daq:
@@ -53,11 +54,20 @@ class Mch(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def _cut(self):
+        """An answer that promises more than it sends: urllib raises IncompleteRead, not an OSError."""
+        self.send_response(200)
+        self.send_header("Content-Length", "5000")
+        self.end_headers()
+        self.wfile.write(b"<html><pre>half")
+
     def do_GET(self):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
         cmd = q.get("command")
         if cmd == "list_sdr":
             body = SDR
+            if "sdr" in CUT:
+                return self._cut()
         else:
             fru = int(q["param_f"])
             if cmd in ("deactivate", "activate"):
@@ -65,6 +75,8 @@ class Mch(BaseHTTPRequestHandler):
                 if not (cmd == "deactivate" and fru in STICK):
                     STATES[fru] = "M1" if cmd == "deactivate" else "M4"
             st = STATES.get(fru, "M0")
+            if fru in CUT and st == "M1" and cmd == "get_fru_state":
+                return self._cut()
             if fru in FAIL and st == "M1":
                 self.send_response(500)
                 self.end_headers()
@@ -150,13 +162,51 @@ def test_mch():
     assert [(x["cmd"], x["fru"]) for x in SENT] == [("deactivate", 6), ("deactivate", 8), ("activate", 6), ("activate", 8)], SENT
     assert not mch.busy()
     FAIL.clear()
+
+    # A cut-off answer (not an OSError): the lock is let go, and a board off is switched on and named.
+    CUT.add("sdr")
+    mch._found = (0.0, [])
+    refused(mch.reboot, 4, "t", IDLE, why="did not answer")
+    assert not mch.busy(), "the CoBo lock leaked: Init and Start would stay refused"
+    CUT.clear()
+    CUT.add(8)
+    SENT.clear()
+    try:
+        mch.reboot(4, "t", IDLE)
+    except mch.MchError as err:
+        assert "IncompleteRead" in str(err) and "activate sent again to CoBo[0]" in str(err), err
+    else:
+        raise AssertionError("no error")
+    assert [x["cmd"] for x in SENT] == ["deactivate", "activate"] and STATES[8] == "M4" and not mch.busy(), SENT
+    CUT.clear()
+    cut = [a for a in rcc.audit(50) if "IncompleteRead" in a["reply"] and "activate sent again" in a["reply"]]
+    assert len(cut) == 1, cut
     lines = [a for a in rcc.audit(50) if "cobo-reboot" in a.get("command", "")]
     rescued = [a for a in lines if "activate sent again to AMC02, CoBo[0]" in a["reply"]]
     assert len(rescued) == 1 and not rescued[0]["ok"], lines
-    lines = [a for a in lines if a not in rescued]
+    lines = [a for a in lines if a not in rescued and a not in cut]
     assert len(lines) == 6 and [a["ok"] for a in lines].count(True) == 3, lines
+
+
+def test_bad_input():
+    """A body the page would never send is refused before the MCH: no "on" is not Off, "false" is not On."""
+    import warnings
+    warnings.simplefilter("ignore")
+    from starlette.testclient import TestClient
+    from app import main
+    c = TestClient(main.app)
+    before = len(SENT)
+    for body in ({"slot": 4}, {"slot": 4, "on": "false"}, {"slot": 4, "on": 0}, {"slot": True, "on": True},
+                 {"slot": "4", "on": False}, {"on": False}, {"on": False, "all": "yes"}):
+        r = c.post("api/mch/switch", json=body)
+        assert r.status_code == 400, (body, r.status_code, r.text)
+    for body in ({}, {"slot": True}, {"slot": "4"}):
+        assert c.post("api/mch/reboot", json=body).status_code == 400, body
+    assert len(SENT) == before
+    assert c.post("api/mch/switch", json={"slot": 4, "on": True}).status_code == 200   # the page's own body still goes
 
 
 if __name__ == "__main__":
     test_mch()
+    test_bad_input()
     print("ok")

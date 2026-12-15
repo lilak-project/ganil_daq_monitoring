@@ -21,6 +21,7 @@ GANIL_MCH_NAMES ("2=CoBo[0],4=CoBo[1]") names slots as the DAQ calls them.
 from __future__ import annotations
 
 import html
+import http.client
 import os
 import re
 import threading
@@ -76,8 +77,8 @@ def _get(**params: str) -> str:
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT) as answer:
             body = answer.read().decode("latin-1")
-    except OSError as err:
-        raise MchError(f"the MCH at {MCH_URL} did not answer: {err}") from None
+    except (OSError, http.client.HTTPException) as err:     # a cut-off answer is not an OSError
+        raise MchError(f"the MCH at {MCH_URL} did not answer: {err!r}") from None
     return html.unescape(re.sub(r"<[^>]*>", "", body))
 
 
@@ -218,8 +219,8 @@ def _cycle(found: list[dict], who: str, label: str) -> dict:
         reply = "; ".join(parts)
         record(who, label, ok, reply + " -- was " + ", ".join(f"{b['name']} {was[b['slot']]}" for b in found))
         return {"ok": ok, "boards": found, "states": on, "reply": reply}
-    except MchError as err:
-        note = str(err)
+    except Exception as err:        # not only MchError: no board is left off unsaid
+        note = str(err) if isinstance(err, MchError) else f"{type(err).__name__}: {err}"
         if sent:
             again, lost = [], []
             for b in sent:
@@ -230,9 +231,8 @@ def _cycle(found: list[dict], who: str, label: str) -> dict:
                     lost.append(b["name"])
             note += f" -- deactivate was sent to {', '.join(b['name'] for b in sent)}; activate sent again to " \
                     f"{', '.join(again) or 'none'}" + (f"; COULD NOT switch on {', '.join(lost)}" if lost else "")
-            err = MchError(note)
         record(who, label, False, note)
-        raise err from None
+        raise MchError(note) from None
     finally:
         _release()
 
@@ -262,8 +262,8 @@ def switch(slot: int | None, on: bool, who: str, daq) -> dict:
         reply = "; ".join(f"{b['name']}: {got[b['slot']]}" + ("" if got[b["slot"]] == want else f" (not {want})") for b in found)
         record(who, label, ok, reply)
         return {"ok": ok, "states": got, "reply": f"{verb}: {reply}"}
-    except MchError as err:
-        record(who, label, False, str(err))
+    except Exception as err:
+        record(who, label, False, str(err) if isinstance(err, MchError) else f"{type(err).__name__}: {err}")
         raise
     finally:
         _release()
@@ -295,7 +295,7 @@ def reboot(slot: int, who: str, daq) -> dict:
         board = next((b for b in boards(fresh=True) if b["slot"] == slot), None)
         if board is None:
             raise MchError(f"The MCH lists no {BOARD_NAME} in slot {slot}.")
-    except MchError:
+    except BaseException:                  # whatever went wrong, the lock is not kept
         _release()
         raise
     return _cycle([board], who, f"cobo-reboot {board['name']} (slot {slot})")
@@ -308,7 +308,7 @@ def reboot_all(who: str, daq) -> dict:
         found = boards(fresh=True)
         if not found:
             raise MchError(f"The MCH lists no {BOARD_NAME}.")
-    except MchError:
+    except BaseException:                  # whatever went wrong, the lock is not kept
         _release()
         raise
     return _cycle(found, who, "cobo-reboot all (" + ", ".join(b["name"] for b in found) + ")")
