@@ -12,7 +12,7 @@ page does; this module sends only three of those:
 
 Boards are found again from `list_sdr` (cached five minutes; a reboot reads it again), so a board moved to
 another slot is found where it is; a reboot is only sent to a slot found there.
-Off and Reboot only when run control answers and says broken up (OFFLINE / IDLE). Every reboot is one line in the audit (rcc.record).
+Off and Reboot only when run control answers and the ECC is broken up, with the whole DAQ or alone (rcc.cobo_blocked). Every reboot is one line in the audit (rcc.record).
 
 Set GANIL_MCH_URL (e.g. http://192.168.40.250:8080) to switch this on;
 GANIL_MCH_NAMES ("2=CoBo[0],4=CoBo[1]") names slots as the DAQ calls them.
@@ -62,12 +62,29 @@ def busy() -> bool:
     return _lock.locked()
 
 
+def _names_file():
+    from .config import DATA_DIR
+    return DATA_DIR / "cobo_names.json"
+
+
+def _saved_names() -> dict:
+    """cobo_names.json; missing, broken or not an object: empty."""
+    import json
+    try:
+        saved = json.loads(_names_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
 def _names() -> dict[int, str]:
+    """Each slot's name: GANIL_MCH_NAMES, then what was typed on the CoBo tab (cobo_names.json)."""
     out = {}
     for part in os.environ.get("GANIL_MCH_NAMES", "").split(","):
         slot, _, name = part.partition("=")
         if slot.strip().isdigit() and name.strip():
             out[int(slot)] = name.strip()
+    out.update({int(k): v for k, v in _saved_names().items() if k.isdecimal() and v and isinstance(v, str)})
     return out
 
 
@@ -158,7 +175,28 @@ def view() -> dict:
     if _reader is None:
         _reader = threading.Thread(target=_keep_reading, name="mch-read", daemon=True)
         _reader.start()
-    return {**_last, "boards": [{**b, "busy": _busy.get(b["slot"])} for b in _last["boards"]]}
+    names = _names()
+    return {**_last, "boards": [{**b, "name": names.get(b["slot"], f"AMC{b['slot']:02d}"), "busy": _busy.get(b["slot"])}
+                                for b in _last["boards"]]}
+
+
+def rename(slot: int, name: str, who: str) -> dict:
+    """Name a slot's board as the DAQ calls it (CoBo[0], ...); empty: back to AMCnn. Nothing reaches the MCH."""
+    import json
+    from .rcc import record
+    name = " ".join(name.split())[:40]
+    path = _names_file()
+    saved = _saved_names()
+    if name:
+        saved[str(slot)] = name
+    else:
+        saved.pop(str(slot), None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(saved, indent=2) + "\n")
+    tmp.replace(path)
+    record(who, f"cobo-name slot {slot}", True, name or "(default)")
+    return view()
 
 
 def _wait(b: dict, want: str, seconds: float) -> str:
@@ -239,7 +277,7 @@ def _cycle(found: list[dict], who: str, label: str) -> dict:
 
 def switch(slot: int | None, on: bool, who: str, daq) -> dict:
     """Only one half: Activate (on) or Deactivate (off), one board or every board
-    (slot None), waiting for M4 or M1. Deactivate only with the DAQ broken up."""
+    (slot None), waiting for M4 or M1. Deactivate only with the ECC broken up."""
     from .rcc import record
 
     verb = "activate" if on else "deactivate"
@@ -273,7 +311,7 @@ def _take(who: str, label: str, daq, need_broken_up: bool) -> None:
     """Take the one CoBo lock, or refuse. daq is the run control's watch (rcc.watch):
     under its command lock the state is read afresh -- not the last reading -- so no
     Init or Start can slip in between; once taken, rcc.gates refuses them (busy()).
-    Off and Reboot need the DAQ broken up; On does not."""
+    Off and Reboot need the ECC broken up; On does not."""
     from .rcc import record
 
     if not enabled():
@@ -282,13 +320,13 @@ def _take(who: str, label: str, daq, need_broken_up: bool) -> None:
         why = daq.not_broken_up() if need_broken_up else None
         if why:
             record(who, label, False, f"refused: {why}")
-            raise MchError(f"Not now: {why}. Stop and Breakup first, then switch a CoBo off or reboot it.")
+            raise MchError(f"Not now: {why}. Stop and ECC breakup first, then switch a CoBo off or reboot it.")
         if not _lock.acquire(blocking=False):
             raise MchError("Another CoBo command is going; wait for it.")
 
 
 def reboot(slot: int, who: str, daq) -> dict:
-    """One board: deactivate, wait for M1, activate, wait for M4. Only with the DAQ broken up."""
+    """One board: deactivate, wait for M1, activate, wait for M4. Only with the ECC broken up."""
     label = f"cobo-reboot slot {slot}"
     _take(who, label, daq, True)
     try:

@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EQUIPMENT = [("ECC", "eccore"), ("NARVAL", "narval"), ("CoBo[0]", "actor"),
              ("Storage[0]", "storage"), ("Storage[1]", "storage")]
-STATE = {"sm": 1, "run": 100, "ecc": None, "storage": {"Storage[0]": True, "Storage[1]": True}}
+STATE = {"sm": 1, "run": 100, "ecc": None, "narval": None, "storage": {"Storage[0]": True, "Storage[1]": True}}
 
 
 def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
@@ -37,7 +37,8 @@ def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
     if op == "rccEquipmentStateMachine":
         if not any(n == name for n, _ in EQUIPMENT):
             return refuse(f'The equipment "{name}" does not exist', "rccResponseSM")
-        return sm(STATE["ecc"] if name == "ECC" and STATE["ecc"] is not None else STATE["sm"])
+        own = STATE["ecc"] if name == "ECC" else STATE.get("narval") if name == "NARVAL" else None
+        return sm(STATE["sm"] if own is None else own)
     if op == "rccGetEquipmentCount":
         return "rccResponseInt", f"{ok}<ns:value>{len(EQUIPMENT)}</ns:value>"
     if op == "rccGetEquipmentByIndex":
@@ -78,13 +79,13 @@ def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
     if op == "rccExit":
         if STATE["sm"] in (3, 4):
             return refuse("Operation forbidden")
-        STATE["sm"], STATE["ecc"] = 1, None
+        STATE["sm"], STATE["ecc"], STATE["narval"] = 1, None, None
         return "rccResponseString", f"{ok}<ns:value>Experiment exited</ns:value>"
     if op == "rccEquipmentExit":
-        STATE["ecc"] = 1
+        STATE["narval" if name == "NARVAL" else "ecc"] = 1
         return "rccResponseString", f'{ok}<ns:value>Equipment "{name}" exited</ns:value>'
     if op == "rccEquipmentInit":
-        STATE["ecc"] = 2
+        STATE["narval" if name == "NARVAL" else "ecc"] = 2
         return "rccResponseString", f'{ok}<ns:value>Equipment "{name}" initialized</ns:value>'
     if op in ("rccStorageOn", "rccStorageOff"):
         if STATE["sm"] != 2:

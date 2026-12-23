@@ -55,11 +55,15 @@ ALLOWED = {
     "breakup": {IDLE, READY, ERROR, NOMONITORING, WARNING},
     "ecc-init": {OFFLINE, IDLE},
     "ecc-breakup": {IDLE, READY, ERROR, WARNING},
+    "narval-init": {OFFLINE, IDLE},
+    "narval-breakup": {IDLE, READY, ERROR, WARNING},
 }
 #: The commands that act on the ECC alone (`ganildaq-init` / `-breakup --equipment ECC`).
 ECC_ONLY = {"ecc-init", "ecc-breakup"}
 #: The commands that may be sent while the experiment carries an error.
-IN_ERROR_OK = {"breakup", "ecc-breakup"}
+IN_ERROR_OK = {"breakup", "ecc-breakup", "narval-breakup"}
+#: The commands that act on NARVAL alone (the GUI's EquipmentInit / Exit of it).
+NARVAL_ONLY = {"narval-init", "narval-breakup"}
 
 
 class RCCError(RuntimeError):
@@ -85,6 +89,9 @@ def _plain_gates(now: dict) -> dict:
     * broken up (OFFLINE / IDLE): Init only -- no Breakup, no ECC keys, no
       Start or Stop;
     * the ECC alone broken up: ECC init only;
+    * NARVAL alone broken up (2026-12-22): NARVAL init, or Breakup (and Init when the RCC says IDLE);
+    * an Init that left the ECC behind (the RCC IDLE, NARVAL initialized, the ECC
+      IDLE -- 2026-12-14, a CoBo's AsAd failing at Init): Init again, ECC init, or Breakup;
     * initialized: Breakup, ECC breakup and Start -- not Init or ECC init;
       Start only when READY;
     * storage on / off: whatever the setup (broken up or not), the one that
@@ -92,7 +99,7 @@ def _plain_gates(now: dict) -> dict:
       -- and never while a run goes or the RCC is in a transition (Init,
       Breakup, Stop not finished);
     * a run going (RUNNING / PAUSED): Stop only;
-    * in a transition: nothing; an error: Breakup and ECC breakup only.
+    * in a transition: nothing; an error: the Breakups only.
     """
     verbs = list(ALLOWED)
     if not now.get("reachable"):
@@ -106,6 +113,11 @@ def _plain_gates(now: dict) -> dict:
     ecc_code = _gate_state("ecc-init", now) if now.get("equipment") else -1
     broken_up = code in (OFFLINE, IDLE)
     ecc_broken_up = not broken_up and ecc_code in (OFFLINE, IDLE)
+    narval = _narval(now)
+    narval_code = ((narval or {}).get("state") or {}).get("code")
+    narval_up = narval_code not in (OFFLINE, IDLE, None)
+    narval_down = narval_code in (OFFLINE, IDLE) and ecc_code not in (OFFLINE, IDLE, -1)
+    ecc_left_behind = broken_up and narval_up and ecc_code in (OFFLINE, IDLE)
     erring = bool(st["error"]) or code == ERROR
 
     storages = [e for e in now.get("equipment") or [] if e.get("type") == "storage"]
@@ -120,6 +132,13 @@ def _plain_gates(now: dict) -> dict:
             if all(bool(e.get("storage_on")) == want for e in storages):
                 return f"storage is already {'on' if want else 'off'}"
             return None
+        if verb in NARVAL_ONLY and not narval:
+            return "no NARVAL answers"
+        if narval_down:
+            ok = ("narval-init", "breakup", "init") if broken_up else ("narval-init", "breakup")
+            return None if verb in ok else "NARVAL is broken up: NARVAL init first (or Breakup)"
+        if ecc_left_behind:
+            return None if verb in ("init", "ecc-init", "breakup") else "the Init left the ECC behind: ECC init (or Init, or Breakup)"
         if broken_up:
             return None if verb == "init" else "broken up: Init first"
         if ecc_broken_up:
@@ -128,6 +147,8 @@ def _plain_gates(now: dict) -> dict:
             return "initialized: Breakup first"
         if verb == "ecc-init":
             return "the ECC is initialized"
+        if verb == "narval-init":
+            return "NARVAL is initialized"
         if erring and verb not in IN_ERROR_OK:
             return "the run control reports an error: Breakup"
         if verb == "start" and code != READY:
@@ -183,6 +204,7 @@ class Watch:
         self._equipment_at = 0.0
         self._ecc_choices: list[dict] = []
         self._ecc_choices_at = 0.0
+        self._lost_at: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -245,14 +267,29 @@ class Watch:
         except (RCCError, KeyError, ValueError) as err:
             snap = {"reachable": False, "error": str(err), "at": time.time()}
         snap["blocked"] = gates(snap)
+        snap["cobo_blocked"] = cobo_blocked(snap)
         with self._lock:
             before = self._last
             self._last = snap
+            self._log_reach(before, snap)
         # An Init seen (by whoever): the ECC now runs with the files as they are.
         if before and before.get("reachable") and snap.get("reachable") and not _ecc_initialized(before) \
                 and _ecc_initialized(snap) and in_use_changed():
             _set_in_use_changed(None)
         return snap
+
+    def _log_reach(self, before: dict, snap: dict) -> None:
+        """One line in the service log when the run control is lost, and one when it is back."""
+        if before["at"] and before["reachable"] == snap["reachable"]:
+            return
+        if snap["reachable"]:
+            away = f" after {snap['at'] - self._lost_at:.0f} s" if self._lost_at else ""
+            log.info("run control answers%s: %s, next run %s", away, snap["state"].get("name"), snap["run_number"])
+            self._lost_at = None
+        else:
+            self._lost_at = snap["at"]
+            log.warning("run control lost: %s (last seen %s)", snap["error"],
+                        (before.get("state") or {}).get("name") or "not since this service started")
 
     def command(self, verb: str, who: str, note: str = "") -> dict:
         """Send one command if the state allows it; the answer and what came of it.
@@ -292,9 +329,10 @@ class Watch:
 
     @staticmethod
     def _send(verb: str, now: dict) -> str:
-        if verb in ECC_ONLY:
-            op = "rccEquipmentInit" if verb == "ecc-init" else "rccEquipmentExit"
-            return call(op, timeout=config.RCC_COMMAND_TIMEOUT, name=_ecc(now)).get("value", "") or f"{verb} sent"
+        if verb in ECC_ONLY | NARVAL_ONLY:
+            op = "rccEquipmentInit" if verb.endswith("-init") else "rccEquipmentExit"
+            name = _ecc(now) if verb in ECC_ONLY else _narval(now)["name"]
+            return call(op, timeout=config.RCC_COMMAND_TIMEOUT, name=name).get("value", "") or f"{verb} sent"
         if verb == "breakup":
             return call("rccExit", timeout=config.RCC_COMMAND_TIMEOUT).get("value", "") or "breakup sent"
         if verb in ("init", "start", "stop"):
@@ -313,16 +351,8 @@ class Watch:
         return self._command_lock
 
     def not_broken_up(self) -> str | None:
-        """Read now (not the last reading): why the DAQ is not broken up, or None if it is."""
-        now = self.read()
-        if not now.get("reachable"):
-            return "the run control does not answer"
-        st = now["state"]
-        if st["transition"]:
-            return "the run control is in a transition"
-        if st["code"] not in (OFFLINE, IDLE):
-            return f"the DAQ is {st['name']}, not broken up"
-        return None
+        """Read now (not the last reading): why a CoBo may not be switched off, or None if it may."""
+        return cobo_blocked(self.read())
 
     def start(self) -> None:
         if self._thread is None:
@@ -873,6 +903,29 @@ def revert_in_use(who: str) -> dict:
 def _ecc(now: dict) -> str:
     """The ECC equipment's name (`ECC` on the GANIL setups)."""
     return next((e["name"] for e in now["equipment"] if e["type"] in ("eccore", "ecc")), "ECC")
+
+
+def _narval(now: dict) -> dict | None:
+    return next((e for e in now.get("equipment") or [] if e.get("type") == "narval"), None)
+
+
+def cobo_blocked(now: dict) -> str | None:
+    """Why a CoBo may not be switched off or rebooted. It may when the ECC, which drives
+    the CoBos, is broken up -- with the whole DAQ or alone (an ECC init that failed is
+    answered with a CoBo reboot, NARVAL staying up)."""
+    if not now.get("reachable"):
+        return "the run control does not answer"
+    st = now["state"]
+    if st["transition"]:
+        return "the run control is in a transition"
+    if st["code"] in (OFFLINE, IDLE):
+        return None
+    if st["code"] in (RUNNING, PAUSED):
+        return f"the DAQ is {st['name']}"
+    ecc = next((e["state"] for e in now.get("equipment") or [] if e["type"] in ("eccore", "ecc")), None)
+    if ecc and ecc["code"] in (OFFLINE, IDLE):
+        return "the ECC is in a transition" if ecc.get("transition") else None
+    return f"the DAQ is {st['name']} and the ECC is not broken up"
 
 
 def _gate_state(verb: str, now: dict) -> int:

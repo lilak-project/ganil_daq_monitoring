@@ -243,6 +243,15 @@ async def mch_reboot_all(request: Request) -> dict:
         raise HTTPException(status_code=409, detail=str(err)) from None
 
 
+@app.post("/api/mch/name", tags=["control"], summary="Name a CoBo's slot (shown on the CoBo tab); empty: back to AMCnn")
+async def mch_name(body: dict, request: Request) -> dict:
+    caller = await run_in_threadpool(access.who, request)
+    slot, name = body.get("slot"), body.get("name", "")
+    if not isinstance(slot, int) or isinstance(slot, bool) or not 1 <= slot <= 12 or not isinstance(name, str):
+        raise HTTPException(status_code=400, detail="{slot: 1-12, name: text}")
+    return await run_in_threadpool(mch.rename, slot, name, caller.get("name") or "standalone")
+
+
 @app.post("/api/mch/switch", tags=["control"], summary="Activate or Deactivate one CoBo ({slot}) or every one ({all: true})")
 async def mch_switch(body: dict, request: Request) -> dict:
     """{on: true|false, slot: n} or {on, all: true}. Deactivate is refused while a run goes."""

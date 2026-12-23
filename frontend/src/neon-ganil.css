@@ -18,7 +18,7 @@
 /* The Run tab on one screen: run now | run control on top, the runs below
    taking the rest of the height and scrolling inside it. */
 .gn-run { height: 100%; display: flex; flex-direction: column; gap: var(--neon-gap); min-height: 0; }
-.gn-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--neon-gap); align-items: stretch; }
+.gn-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.8fr); gap: var(--neon-gap); align-items: stretch; }
 @media (max-width: 1100px) { .gn-top { grid-template-columns: minmax(0, 1fr); } }
 .gn-run .gn-note { height: calc(2 * 1.5em + 12px); padding: 6px 10px; }
 .gn-run .gn-row { gap: 8px 28px; }
@@ -63,8 +63,8 @@
 .gn-note-input { width: 100%; text-align: left; }
 .gn-keys { display: flex; flex-wrap: wrap; gap: 8px 24px; }
 /* Run control keys: all one size, in pairs; storage and the run on a second row. */
-.gn-keys { display: flex; flex-wrap: wrap; gap: 8px 16px; }
-.gn-pair { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--neon-line); }
+.gn-keys { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 10px; margin: 6px 0; }  /* the break line counts the row gap twice */
+.gn-pair { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--neon-line); }
 .gn-pair .neon-command { width: 124px; justify-content: center; text-align: center; white-space: nowrap; }
 .gn-break { flex-basis: 100%; height: 0; }
 .gn-config { all: unset; cursor: pointer; font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -279,3 +279,36 @@
 .gn-xc-undone { opacity: 0.45; text-decoration: line-through; }
 .gn-browse-row { display: flex; gap: 6px; align-items: center; }
 .gn-browse-row .neon-input.gn-wide { flex: 1; }
+.gn-cobo-name { width: 12ch; font-weight: 600; }
+.gn-cobo-name { text-align: left; }
+
+/* The state: one box, the whole and NARVAL and the ECC inside it. */
+.gn-state { display: inline-flex; align-self: flex-start; width: fit-content; border: 1px solid var(--neon-line); height: var(--neon-control); box-sizing: border-box; margin-bottom: 4px; }
+.gn-state-part { display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; font-size: var(--neon-fs); white-space: nowrap; }
+.gn-state-part + .gn-state-part { border-left: 1px solid var(--neon-line); }
+.gn-state-part.on { color: var(--neon-accent); background: color-mix(in srgb, var(--neon-accent) 10%, transparent); }
+.gn-state-part.on .neon-fixed-label { color: var(--neon-accent); }
+
+/* The whole Init / Breakup lock: a switch, knob left = locked (and says so), right = open. */
+.gn-lock { display: inline-flex; align-items: center; gap: 8px; height: var(--neon-control); padding: 0 10px; border: 1px solid var(--neon-line);
+  background: transparent; color: var(--neon-accent); font: inherit; font-size: var(--neon-fs-small); cursor: pointer; }
+.gn-lock.locked { color: var(--neon-text); }
+.gn-lock-track { position: relative; width: 36px; height: 18px; border-radius: 9px; background: color-mix(in srgb, currentColor 25%, transparent); }
+.gn-lock-knob { position: absolute; top: 2px; left: 20px; width: 14px; height: 14px; border-radius: 50%; background: currentColor; transition: left 0.15s; }
+.gn-lock.locked .gn-lock-knob { left: 2px; }
+.gn-lock-word { display: inline-flex; align-items: center; width: 14px; }
+.gn-padlock { vertical-align: -2px; margin-right: 6px; }
+.gn-minicom { display: block; width: 100%; border: 0; background: transparent; }
+/* Panels dragged smaller: each scrolls inside its share. */
+.gn-top[style] > .neon-panel { min-height: 0; overflow: auto; }
+.gn-run > .gn-xc-split { margin: calc(-1 * var(--neon-gap) + 2px) 0; }
+/* The first group of both rows, one width (a pair, and the lock beside Whole breakup), so the second pairs line up; too narrow, the lock goes under Init. */
+.gn-first { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; width: 350px; max-width: 100%; }
+.gn-cfgpick { width: 420px; max-width: 100%; }
+/* Run now is the narrow panel: its big numbers follow its own width, not the window's. */
+.gn-big, .gn-mid { container-type: inline-size; }
+.gn-run .gn-big { gap: 16px 12px; grid-template-columns: 0.7fr 1.3fr; }
+.gn-run .gn-big .neon-readout.size-hero .neon-readout-value { font-size: clamp(24px, 12cqw, 72px); white-space: nowrap; }
+.gn-mid { gap: 8px 12px; grid-template-columns: 1fr 1.2fr 0.6fr; }
+.gn-run .gn-mid .neon-readout .neon-readout-value { font-size: clamp(14px, 6cqw, 30px); white-space: nowrap; }
+.gn-top > .neon-panel > .neon-panel-head { flex-wrap: wrap; }

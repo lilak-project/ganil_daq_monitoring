@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Brand, Choice, Tabs, Hold, NoticeLine, Panel, Readout, Screen, Spacer, StateDot, Tag, ThemeSwitch } from "@neon"
 import { RunControl, type Rcc } from "./RunControl"
-import { Cobos } from "./Cobos"
+import { coboBlocked, Cobos, MinicomAll } from "./Cobos"
 import { Settings } from "./Settings"
 import { History } from "./History"
 import { DaqLogs } from "./DaqLogs"
@@ -46,6 +46,37 @@ type Mode = "control" | "monitor"
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [attempts, setAttempts] = useState<Attempt[]>([])
+  /** The panels' height above the logs, dragged on the bar between them; null: their own height. */
+  const topRef = useRef<HTMLDivElement>(null)
+  const [topH, setTopH] = useState<number | null>(() => Number(localStorage.getItem("ganil-run-top")) || null)
+  const keepTop = (h: number | null) => {
+    setTopH(h)
+    try {
+      if (h) localStorage.setItem("ganil-run-top", String(h))
+      else localStorage.removeItem("ganil-run-top")
+    } catch {
+      /* private window: not kept */
+    }
+  }
+  const dragTop = (e: React.PointerEvent<HTMLDivElement>) => {
+    const startY = e.clientY
+    const startH = topRef.current?.getBoundingClientRect().height ?? 400
+    const max = (topRef.current?.parentElement?.clientHeight ?? 900) - 160
+    const bar = e.currentTarget
+    bar.setPointerCapture(e.pointerId)
+    let h = startH
+    const move = (ev: PointerEvent) => {
+      h = Math.max(120, Math.min(max, startH + ev.clientY - startY))
+      setTopH(h)
+    }
+    const up = () => {
+      bar.removeEventListener("pointermove", move)
+      bar.removeEventListener("pointerup", up)
+      keepTop(h)
+    }
+    bar.addEventListener("pointermove", move)
+    bar.addEventListener("pointerup", up)
+  }
   /** The logs enlarged: the panels above keep their keys and a line or two. Remembered per browser. */
   const [logsBig, setLogsBig] = useState(() => {
     try {
@@ -228,10 +259,10 @@ export default function App() {
         </>
       }
     >
-      {tab === "cobo" ? <Cobos control={control} running={![0, 1].includes(status?.rcc?.state?.code ?? -1)} /> : showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
+      {tab === "cobo" ? <><Cobos control={control} blocked={coboBlocked(status?.rcc)} /><MinicomAll /></> : showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
         {/* One screen: the run now and the run control side by side, the
             runs below them taking whatever height is left. */}
-        <div className="gn-top">
+        <div className="gn-top" ref={topRef} style={topH ? { height: topH, flex: "none" } : undefined}>
           {/* ── The run going now: the same box whether one is or not ─────── */}
           <Panel
             title={
@@ -250,15 +281,15 @@ export default function App() {
               </span>
             }
             actions={
-              <StateDot tone={live ? "ok" : "idle"} reserve={["running", "no run in progress"]}>
-                {live ? "running" : "no run in progress"}
+              <StateDot tone={live ? "ok" : "idle"} reserve={["running", "no run"]}>
+                {live ? "running" : "no run"}
               </StateDot>
             }
           >
             {/* The note is the reason the run exists, and the one part of a
                 GANIL run nobody can reconstruct afterwards. */}
             <div className={`gn-note${live?.note ? "" : " faint"}`}>
-              {live ? live.note || "started with no note" : `${status?.attempts ?? 0} attempts logged — the next run's note shows here.`}
+              {live ? live.note || "started with no run log" : `${status?.attempts ?? 0} attempts logged — the next run's run log shows here.`}
             </div>
             {logsBig ? null : <>
             {/* The four numbers a shifter reads from across the room: big, two by two. */}
@@ -307,6 +338,12 @@ export default function App() {
             onOpenConfig={(which) => setTab(which)}
             compact={logsBig}
           />
+        </div>
+
+        {/* The bar between the panels and the logs: drag to share the height (kept per browser);
+            a double click gives the panels their own height again. As in the xcfg tree. */}
+        <div className="gn-xc-split" onPointerDown={dragTop} onDoubleClick={() => keepTop(null)} title="Drag to resize; double-click: back to the panels' own height">
+          <span />
         </div>
 
         {/* The DAQ's own logs, a tab each (Recent runs moved to History). */}

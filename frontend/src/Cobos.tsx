@@ -1,18 +1,28 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Command, NoticeLine, Panel, StateDot } from "@neon"
+
+import type { Rcc } from "./RunControl"
 
 type Board = { slot: number; fru: number; addr: string; name: string; state: string; state_text: string; busy: string | null; checked: boolean }
 const ALL = -1
 
 type Mch = { enabled: boolean; url?: string; boards: Board[]; error: string | null }
 
+/** Why no CoBo may be switched off: the server's word (rcc.cobo_blocked); from a service
+ *  older than this page, its old rule (the whole DAQ broken up). */
+export function coboBlocked(rcc: Rcc | null | undefined): string | null {
+  if (!rcc) return "the run control has not answered yet"
+  if (rcc.cobo_blocked !== undefined) return rcc.cobo_blocked
+  return [0, 1].includes(rcc.state?.code ?? -1) ? null : "the DAQ is not broken up"
+}
+
 /**
  * The CoBo boards in the crate, as the MicroTCA MCH lists them, and -- in
  * Control -- a Reboot for each: the MCH switches the board off (M1) and on
- * again (M4), as its FRU Hotswap page does. Not while a run goes (the server
- * refuses it too). Hidden when no MCH is set for this service.
+ * again (M4), as its FRU Hotswap page does. Only with the ECC broken
+ * up, alone or with the whole DAQ (the server refuses it too). Hidden when no MCH is set for this service.
  */
-export function Cobos({ control, running }: { control: boolean; running: boolean }) {
+export function Cobos({ control, blocked }: { control: boolean; blocked: string | null }) {
   const [mch, setMch] = useState<Mch | null>(null)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState<number | null>(null)
@@ -54,7 +64,7 @@ export function Cobos({ control, running }: { control: boolean; running: boolean
     }
   }
 
-  /** The three keys for one board or for all. Off and Reboot wait for no run; On may go any time. */
+  /** The three keys for one board or for all. Off and Reboot need the ECC broken up; On may go any time. */
   const keys = (b: Board | null) => {
     const name = b ? b.name : `all ${mch.boards.length}`
     const idle = busy === null && (b ? b.checked : mch.boards.length > 0 && mch.boards.every((x) => x.checked))
@@ -62,8 +72,8 @@ export function Cobos({ control, running }: { control: boolean; running: boolean
     return (
       <span className="gn-tags">
         <Command small disabled={!idle} confirm={`Activate ${name}?`} onRun={() => void act("on", b)}>On</Command>
-        <Command small danger disabled={running || !idle} confirm={`Deactivate ${name}?`} onRun={() => void act("off", b)}>Off</Command>
-        <Command small danger disabled={running || !idle} confirm={`Reboot ${name}?`} onRun={() => void act("reboot", b)}>
+        <Command small danger disabled={!!blocked || !idle} confirm={`Deactivate ${name}?`} onRun={() => void act("off", b)}>Off</Command>
+        <Command small danger disabled={!!blocked || !idle} confirm={`Reboot ${name}?`} onRun={() => void act("reboot", b)}>
           {mine ? "working…" : b ? "Reboot" : "Reboot all"}
         </Command>
       </span>
@@ -86,7 +96,7 @@ export function Cobos({ control, running }: { control: boolean; running: boolean
         <tbody>
           {mch.boards.map((b) => (
             <tr key={b.slot}>
-              <td><b>{b.name}</b></td>
+              <td>{control ? <NameField board={b} onSaved={setMch} /> : <b>{b.name}</b>}</td>
               <td className="faint tabular">AMC{String(b.slot).padStart(2, "0")} · {b.addr} FRU {b.fru}</td>
               <td>
                 <StateDot tone={b.state === "M4" ? "ok" : b.state === "M1" ? "alarm" : "warn"} reserve={["M4 Active", "M1 Inactive", "M3 Activation in Progress"]}>
@@ -100,8 +110,58 @@ export function Cobos({ control, running }: { control: boolean; running: boolean
           ))}
         </tbody>
       </table>
-      {control && running ? <div className="faint">The DAQ is not broken up (or run control does not answer): Stop and Breakup first to switch a CoBo off or reboot it (On still works).</div> : null}
+      {control && blocked ? <div className="faint">Off and Reboot wait: {blocked}. Stop and ECC breakup first (On still works).</div> : null}
       {said ? <NoticeLine tone={said.ok ? null : "warn"}>{said.text}</NoticeLine> : null}
+    </Panel>
+  )
+}
+
+/** The board's name as the DAQ calls it (CoBo[0], ...), typed in place; Enter or leaving the field saves,
+ *  empty goes back to AMCnn. Kept by the service (cobo_names.json); nothing reaches the MCH. */
+function NameField({ board, onSaved }: { board: Board; onSaved: (m: Mch) => void }) {
+  const [text, setText] = useState(board.name)
+  useEffect(() => setText(board.name), [board.name])
+  const save = async () => {
+    if (text.trim() === board.name) return
+    const answer = await fetch("api/mch/name", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slot: board.slot, name: text }) })
+    if (answer.ok) onSaved(await answer.json())
+    else setText(board.name)
+  }
+  return (
+    <input
+      className="neon-input gn-cobo-name"
+      value={text}
+      aria-label={`name of AMC${String(board.slot).padStart(2, "0")}`}
+      title="the name the DAQ calls this board; empty: AMCnn"
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => void save()}
+      onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setText(board.name) }}
+    />
+  )
+}
+
+/**
+ * The minicom service's All tab (every CoBo console as a tile), framed as it is:
+ * minicom draws it (`?embed=all`), so the two never drift apart. Only under the
+ * portal, where minicom is the sibling service at /p/minicom/; watching only.
+ */
+export function MinicomAll() {
+  const base = (window as unknown as { __PORTAL_BASE__?: string }).__PORTAL_BASE__
+  const frame = useRef<HTMLIFrameElement>(null)
+  const [height, setHeight] = useState(480)
+  useEffect(() => {
+    // Same origin: follow the page's own height, so the tab scrolls as one.
+    const timer = setInterval(() => {
+      const body = frame.current?.contentDocument?.body
+      if (body && body.scrollHeight > 0) setHeight(body.scrollHeight + 8)
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [])
+  if (!base) return null
+  const src = base.replace(/[^/]+\/?$/, "") + "minicom/?embed=all"
+  return (
+    <Panel title="CoBo consoles" actions={<a className="faint" href={src.replace("?embed=all", "")} target="_blank" rel="noreferrer">open minicom ↗</a>}>
+      <iframe ref={frame} className="gn-minicom" src={src} title="minicom: every CoBo console" style={{ height }} />
     </Panel>
   )
 }

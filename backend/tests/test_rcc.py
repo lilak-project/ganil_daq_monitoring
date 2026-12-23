@@ -3,6 +3,7 @@
     python tests/test_rcc.py
 """
 
+import logging
 import os
 import sys
 import tempfile
@@ -63,7 +64,26 @@ def test_parse_config():
     assert got["links"][0]["destination"] == "CoBo[0]" and got["equipment"][2]["parameters"][0]["value"] == "1"
 
 
+def test_lost_and_back_are_logged_once():
+    watch, lines = rcc.Watch(), []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(record.getMessage())
+    rcc.log.addHandler(handler)
+    rcc.log.setLevel(logging.INFO)
+    up = {"reachable": True, "at": 100.0, "state": {"name": "READY"}, "run_number": 482}
+    down = {"reachable": False, "at": 160.0, "error": "Connection refused"}
+    try:
+        for before, snap in [(watch._last, up), (up, up), (up, down), (down, down), (down, {**up, "at": 220.0})]:
+            watch._log_reach(before, snap)
+    finally:
+        rcc.log.removeHandler(handler)
+    assert lines == ["run control answers: READY, next run 482",
+                     "run control lost: Connection refused (last seen READY)",
+                     "run control answers after 60 s: READY, next run 482"], lines
+
+
 if __name__ == "__main__":
+    test_lost_and_back_are_logged_once()
     test_parse_config()
     test_gate_and_commands()
     print("ok")

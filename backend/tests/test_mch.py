@@ -47,7 +47,7 @@ class Daq:
         return self.why
 
 
-RUN, IDLE = Daq("the DAQ is RUNNING, not broken up"), Daq(None)
+RUN, IDLE = Daq("the DAQ is RUNNING"), Daq(None)
 
 
 class Mch(BaseHTTPRequestHandler):
@@ -111,7 +111,7 @@ def test_mch():
     v = mch.view()
     assert [(b["slot"], b["fru"], b["name"], b["state"], b["checked"]) for b in v["boards"]] == [
         (2, 6, "AMC02", "M1", True), (4, 8, "CoBo[0]", "M4", True), (7, 11, "AMC07", "M4", True)], v
-    refused(mch.reboot, 4, "t", RUN, why="Stop and Breakup first")
+    refused(mch.reboot, 4, "t", RUN, why="Stop and ECC breakup first")
     refused(mch.reboot, 5, "t", IDLE, why="no CM044 in slot 5")
     refused(mch.reboot, 31, "t", IDLE, why="no CM044")              # the MUTANT is not a CoBo
     r = mch.reboot(4, "t", IDLE)
@@ -126,12 +126,12 @@ def test_mch():
     assert not r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"], (r, SENT)
     STICK.clear()
     SENT.clear()
-    refused(mch.reboot_all, "t", RUN, why="Stop and Breakup first")
+    refused(mch.reboot_all, "t", RUN, why="Stop and ECC breakup first")
     r = mch.reboot_all("t", IDLE)                                    # all off first, then all on
     assert r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"] * 3 + ["activate"] * 3, SENT
     assert all(STATES[f] == "M4" for f in (6, 8, 11))
     SENT.clear()
-    refused(mch.switch, 4, False, "t", RUN, why="Stop and Breakup first")    # no Deactivate during a run
+    refused(mch.switch, 4, False, "t", RUN, why="Stop and ECC breakup first")    # no Deactivate during a run
     r = mch.switch(4, False, "t", IDLE)
     assert r["ok"] and STATES[8] == "M1" and SENT == [{"cmd": "deactivate", "fru": 8, "addr": "0x82"}], (r, SENT)
     r = mch.switch(None, True, "t", RUN)                             # Activate is allowed during a run
@@ -188,6 +188,20 @@ def test_mch():
     assert len(lines) == 6 and [a["ok"] for a in lines].count(True) == 3, lines
 
 
+def test_names_file_not_an_object():
+    """cobo_names.json that is broken or not an object is read as empty; a name typed then is kept."""
+    path = mch._names_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for text in ("[1]", "5", "null", "{bad", '{"x": "a", "7": 5, "2": ["a"]}'):
+        path.write_text(text)
+        assert mch._names() == {4: "CoBo[0]"}, text
+        assert mch.view()["boards"], text
+    path.write_text("[1]")
+    mch.rename(7, "CoBo[5]", "t")
+    assert mch._names() == {4: "CoBo[0]", 7: "CoBo[5]"}
+    path.unlink()
+
+
 def test_bad_input():
     """A body the page would never send is refused before the MCH: no "on" is not Off, "false" is not On."""
     import warnings
@@ -204,9 +218,19 @@ def test_bad_input():
         assert c.post("api/mch/reboot", json=body).status_code == 400, body
     assert len(SENT) == before
     assert c.post("api/mch/switch", json={"slot": 4, "on": True}).status_code == 200   # the page's own body still goes
+    # a name typed on the tab: shown, kept, and empty goes back to the default; nothing reaches the MCH
+    before = len(SENT)
+    got = c.post("api/mch/name", json={"slot": 7, "name": "  CoBo[5] "}).json()
+    assert [b["name"] for b in got["boards"] if b["slot"] == 7] == ["CoBo[5]"], got
+    assert next(b["name"] for b in mch.boards(fresh=True) if b["slot"] == 7) == "CoBo[5]"
+    got = c.post("api/mch/name", json={"slot": 7, "name": ""}).json()
+    assert [b["name"] for b in got["boards"] if b["slot"] == 7] == ["AMC07"], got
+    assert c.post("api/mch/name", json={"slot": "7", "name": "x"}).status_code == 400
+    assert len(SENT) == before
 
 
 if __name__ == "__main__":
     test_mch()
+    test_names_file_not_an_object()
     test_bad_input()
     print("ok")

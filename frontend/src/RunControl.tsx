@@ -21,6 +21,8 @@ export type Rcc = {
   /** For every command, why it cannot be sent now (null: it can) -- the server's
    *  interlock (rcc.gates), which refuses the same commands with 409. */
   blocked?: Record<string, string | null>
+  /** Why a CoBo may not be switched off or rebooted now (null: it may -- the ECC is broken up). */
+  cobo_blocked?: string | null
   /** The note waiting for the next run, however that run is started. */
   next_note?: { note: string; who: string; at: number } | null
   /** Files of the ECC set in use saved while it is initialized: not applied until the next Init. */
@@ -52,7 +54,7 @@ function tone(state?: RccState): Tone {
 /**
  * The run control's state, and -- for a controller -- its commands. Which
  * ones can be pressed is the server's interlock (rcc.gates: broken up → Init
- * only; the ECC alone broken up → ECC init only; initialized → Breakup, ECC
+ * only; the ECC or NARVAL alone broken up → that one's init; initialized → Breakup, ECC
  * breakup, storage, Start; a run going → Stop only); a key it refuses is
  * drawn but off, its reason on the tooltip and, for the run's own key, in the
  * line under the keys. The server refuses the same commands (409), so the
@@ -77,6 +79,12 @@ export function RunControl({
   compact?: boolean
 }) {
   const [pending, setPending] = useState<string | null>(null)
+  /** The whole Init / Breakup locked by default (this browser remembers); the ECC keys never are. */
+  const [wholeLocked, setLocked] = useState(() => localStorage.getItem("ganil-whole-unlocked") !== "1")
+  const setWholeLocked = (locked: boolean) => {
+    localStorage.setItem("ganil-whole-unlocked", locked ? "0" : "1")
+    setLocked(locked)
+  }
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
   /** The note being typed: sent with the next Start pressed here, then cleared. */
   const [note, setNote] = useState("")
@@ -128,15 +136,16 @@ export function RunControl({
         body: JSON.stringify({ note: text }),
       })
       const data = await answer.json().catch(() => ({}))
-      setSaid(answer.ok ? { ok: true, text: text ? "note saved for the next run" : "note withdrawn" } : { ok: false, text: `note: ${data.detail ?? answer.statusText}` })
+      setSaid(answer.ok ? { ok: true, text: text ? "run log saved for the next run" : "run log withdrawn" } : { ok: false, text: `run log: ${data.detail ?? answer.statusText}` })
     } catch (err) {
-      setSaid({ ok: false, text: `note: ${String(err)}` })
+      setSaid({ ok: false, text: `run log: ${String(err)}` })
     } finally {
       setPending(null)
     }
   }
 
   const send = async (verb: string) => {
+    if (verb === "init" || verb === "breakup") setWholeLocked(true)   // one press, then locked again
     setPending(verb)
     try {
       const answer = await fetch(`api/rcc/${verb}`, {
@@ -154,12 +163,27 @@ export function RunControl({
       setPending(null)
     }
   }
-  const why = (verb: string): string | null => (rcc?.blocked ? rcc.blocked[verb] ?? null : "the run control has not answered yet")
+  const why = (verb: string): string | null => {
+    if (!rcc?.blocked) return "the run control has not answered yet"
+    // A command this page knows and the service does not: the service is older than the page.
+    return verb in rcc.blocked ? rcc.blocked[verb] : "restart this service to use it"
+  }
   const allowed = (verb: string) => why(verb) === null
   const key = (verb: string, label: string, extra: { primary?: boolean; danger?: boolean } = {}) => (
     <span title={why(verb) ?? undefined}>
       <Command small {...extra} disabled={!!pending || !allowed(verb)} onRun={() => void send(verb)}>
         {pending === verb ? "…" : label}
+      </Command>
+    </span>
+  )
+  const lockedKey = (label: string) => (
+    <span title="locked: slide the lock to use the whole DAQ's Init / Breakup">
+      <Command small disabled onRun={() => undefined}>
+        <svg className="gn-padlock" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+          <rect x="3" y="7" width="10" height="7" fill="currentColor" />
+          <path d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+        {label}
       </Command>
     </span>
   )
@@ -171,11 +195,8 @@ export function RunControl({
       title={
         <span className="gn-tags">
           Run control
-          <Tag label="STATE" on={state?.code === RUNNING}>
-            <Hold reserve={["NOMONITORING", "—"]}>{state ? state.name : "—"}</Hold>
-          </Tag>
-          <Tag label="RUN">{rcc?.run_number ?? "—"}</Tag>
-          <Tag label="STORAGE" on={rcc?.storage === "on"}>
+          <Tag full label="RUN">{rcc?.run_number ?? "—"}</Tag>
+          <Tag full label="STORAGE" on={rcc?.storage === "on"}>
             <Hold reserve={["mixed"]}>{rcc?.storage ?? "—"}</Hold>
           </Tag>
         </span>
@@ -186,53 +207,98 @@ export function RunControl({
         </StateDot>
       }
     >
-      {/* Eight keys of one size, in pairs: setting up on the first row (all, then the ECC alone),
-          taking data on the second (storage, then the run). */}
+      {/* The state: the whole, and NARVAL and the ECC each inside it -- an Init can leave one
+          behind while the whole says IDLE (2026-12-14). */}
+      <div className="gn-state">
+        <span className={`gn-state-part${state?.code === RUNNING ? " on" : ""}`}>
+          <span className="neon-fixed-label">STATE</span>
+          <b><Hold reserve={["NOMONITORING", "—"]}>{state ? state.name : "—"}</Hold></b>
+        </span>
+        {(["narval", "eccore"] as const).map((type) => {
+          const part = rcc?.equipment?.find((e) => e.type === type || (type === "eccore" && e.type === "ecc"))
+          const up = !!part && part.state.code >= READY && part.state.code <= 4
+          return (
+            <span key={type} className={`gn-state-part${up ? " on" : ""}`}>
+              <span className="neon-fixed-label">{type === "narval" ? "NARVAL" : "ECC"}</span>
+              <b><Hold reserve={["NOMONITORING", "—"]}>{part ? part.state.name : "—"}</Hold></b>
+            </span>
+          )
+        })}
+      </div>
+      {/* In the order a run is taken: its run log, then the run and storage, then setting up
+          (the whole DAQ behind a lock against a slip, the ECC alone, NARVAL alone). The run log
+          goes with the next Start pressed here, and the box empties. */}
+      {control ? (
+        <span className="gn-noterow">
+          <input
+            className="neon-input gn-note-input"
+            placeholder="Run log for the next run — goes with Start"
+            value={note}
+            maxLength={2000}
+            onChange={(e) => setNote(e.currentTarget.value)}
+          />
+          <span title={rcc?.last_note || "no run has a run log yet"}>
+            <Command small disabled={!rcc?.last_note || !!pending} onRun={() => setNote(rcc?.last_note ?? "")}>
+              Previous run log
+            </Command>
+          </span>
+        </span>
+      ) : null}
       {control ? (
         <div className="gn-keys">
+          <span className="gn-first">
+            <span className="gn-pair">
+              {timedOk ? (
+                <span title={why("start") ?? undefined}>
+                  <Command small primary disabled={!!pending || !allowed("start")} onRun={() => void startTimed()}>
+                    {pending === "start" ? "…" : "Start timed"}
+                  </Command>
+                </span>
+              ) : (
+                key("start", "Start run", { primary: true })
+              )}
+              {key("stop", "Stop run", { danger: true })}
+            </span>
+          </span>
           <span className="gn-pair">
-            {key("init", "Init")}
-            {key("breakup", "Breakup")}
+            {key("storage-on", "Storage on")}
+            {key("storage-off", "Storage off")}
+          </span>
+          <span className="gn-break" />
+          {/* The whole DAQ's pair and its lock as one group: on a narrow screen the lock goes under Init. */}
+          <span className="gn-first">
+            <span className="gn-pair">
+              {wholeLocked ? lockedKey("Whole init") : key("init", "Whole init")}
+              {wholeLocked ? lockedKey("Whole breakup") : key("breakup", "Whole breakup")}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!wholeLocked}
+              aria-label="Init and Breakup of the whole DAQ"
+              className={`gn-lock${wholeLocked ? " locked" : ""}`}
+              title={wholeLocked ? "Init and Breakup (the whole DAQ) are locked: slide to unlock" : "unlocked for one Init or Breakup; slide to lock again"}
+              onClick={() => setWholeLocked(!wholeLocked)}
+            >
+              <span className="gn-lock-track"><span className="gn-lock-knob" /></span>
+              <span className="gn-lock-word">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <rect x="3" y="7" width="10" height="7" fill="currentColor" />
+                  <path d={wholeLocked ? "M5 7V5a3 3 0 0 1 6 0v2" : "M5 7V5a3 3 0 0 1 6 0"} fill="none" stroke="currentColor" strokeWidth="1.6"
+                        transform={wholeLocked ? undefined : "translate(3 -1)"} />
+                </svg>
+              </span>
+            </button>
           </span>
           <span className="gn-pair">
             {key("ecc-init", "ECC init")}
             {key("ecc-breakup", "ECC breakup")}
           </span>
-          <span className="gn-break" />
           <span className="gn-pair">
-            {key("storage-on", "Storage on")}
-            {key("storage-off", "Storage off")}
-          </span>
-          <span className="gn-pair">
-            {timedOk ? (
-              <span title={why("start") ?? undefined}>
-                <Command small primary disabled={!!pending || !allowed("start")} onRun={() => void startTimed()}>
-                  {pending === "start" ? "…" : "Start timed"}
-                </Command>
-              </span>
-            ) : (
-              key("start", "Start run", { primary: true })
-            )}
-            {key("stop", "Stop", { danger: true })}
+            {key("narval-init", "NARVAL init")}
+            {key("narval-breakup", "NARVAL breakup")}
           </span>
         </div>
-      ) : null}
-      {/* The note goes with the next Start pressed here, and the box empties. */}
-      {control ? (
-        <span className="gn-noterow">
-          <input
-            className="neon-input gn-note-input"
-            placeholder="Note for the next run — goes with Start"
-            value={note}
-            maxLength={2000}
-            onChange={(e) => setNote(e.currentTarget.value)}
-          />
-          <span title={rcc?.last_note || "no run has a note yet"}>
-            <Command small disabled={!rcc?.last_note || !!pending} onRun={() => setNote(rcc?.last_note ?? "")}>
-              Previous note
-            </Command>
-          </span>
-        </span>
       ) : null}
       {/* The configuration in use changed on disk: the ECC still runs with the old one. */}
       {rcc?.in_use_changed ? <InUseChanged control={control} /> : null}
@@ -304,7 +370,7 @@ export function RunControl({
         {/* A note left for the next run through the API (PUT api/rcc/next-note): shown only while one waits. */}
         {rcc?.next_note && !compact ? (
           <span className="gn-nextnote" title={`by ${rcc.next_note.who}`}>
-            next run's note: <b>{rcc.next_note.note}</b>
+            next run's run log: <b>{rcc.next_note.note}</b>
             {control ? (
               <button type="button" className="gn-linkbtn" onClick={() => void saveNote("")}>
                 withdraw

@@ -87,7 +87,7 @@ export function History({ attempts, orphans, runDir }: { attempts: Attempt[]; or
                 <Table.Th w={90}>Length</Table.Th>
                 <Table.Th w={70} className="gn-right">Files</Table.Th>
                 <Table.Th w={100} className="gn-right">Size</Table.Th>
-                <Table.Th>Note</Table.Th>
+                <Table.Th>Run log</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -104,7 +104,7 @@ export function History({ attempts, orphans, runDir }: { attempts: Attempt[]; or
                           <b className="tabular">{attempt.run}</b>
                           {attempt.live ? <span className="tone-text-ok">live</span> : null}
                           {attempt.from_server_log ? (
-                            <span className="faint" title="The run-control GUI never logged this run; it was recovered from the server log (rcc.txt), which is why it has no note.">
+                            <span className="faint" title="The run-control GUI never logged this run; it was recovered from the server log (rcc.txt), which is why it has no run log.">
                               server log
                             </span>
                           ) : null}
