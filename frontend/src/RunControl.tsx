@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Command, Flags, Hold, NoticeLine, Panel, StateDot, Tag, type Tone } from "@neon"
+import { humanSize } from "./lib"
 
 /* What /api/status carries under `rcc`: the run control's state, asked over SOAP. */
 export type RccState = { code: number; name: string; transition: number; error: number }
@@ -17,6 +18,12 @@ export type Rcc = {
   monitoring?: boolean
   run_number?: number | null
   storage?: "on" | "off" | "mixed" | null
+  /** Where the storages write: this machine's disk or the NAS (null: not known, or no NAS is set). */
+  storage_place?: "local" | "nas" | "mixed" | null
+  /** The NAS folder set in Settings, and whether it can be written to now. Null: none is set. */
+  nas?: { dir: string; ok: boolean; error: string | null; free: number | null } | null
+  /** Why the storages cannot be moved there now (null: they can). */
+  place_blocked?: Record<"local" | "nas", string | null> | null
   equipment?: { name: string; type: string; state: RccState; storage_on?: boolean }[]
   /** For every command, why it cannot be sent now (null: it can) -- the server's
    *  interlock (rcc.gates), which refuses the same commands with 409. */
@@ -144,6 +151,18 @@ export function RunControl({
     }
   }
 
+  /** What changed in the ECC configuration since the last run, added to the run log being typed. */
+  const addChanges = async () => {
+    const data = await call("config changes", "api/rcc/config-changes", "GET")
+    if (!data) return
+    if (data.run == null) return setSaid({ ok: false, text: "config changes: no run's configuration is kept yet — works after the next run" })
+    if (!data.text) return setSaid({ ok: true, text: `config changes: none since run ${data.run}` })
+    setNote((now) => (now.includes(data.text) ? now : [now.trim(), data.text].filter(Boolean).join(" · ").slice(0, 2000)))
+    setSaid(data.pending
+      ? { ok: false, text: "config changes added, but not applied yet: ECC breakup, then ECC init" }
+      : { ok: true, text: `config changes added (${data.count})` })
+  }
+
   const send = async (verb: string) => {
     if (verb === "init" || verb === "breakup") setWholeLocked(true)   // one press, then locked again
     setPending(verb)
@@ -176,6 +195,21 @@ export function RunControl({
       </Command>
     </span>
   )
+  /** Where the next runs are written: lit where they go now, pressed to move every storage there. */
+  const placeKey = (to: "local" | "nas", label: string) => {
+    const here = rcc?.storage_place === to
+    const no = rcc?.place_blocked?.[to] ?? null
+    return (
+      <span title={no ?? (to === "nas" ? `write the next runs to ${rcc?.nas?.dir}` : "write the next runs to this machine's disk")}>
+        <Command small on={here} disabled={!!pending || no !== null} onRun={async () => {
+          const data = await call(label, "api/storage-place", "POST", { to })
+          if (data) setSaid({ ok: true, text: data.reply })
+        }}>
+          {pending === label ? "…" : label}
+        </Command>
+      </span>
+    )
+  }
   const lockedKey = (label: string) => (
     <span title="locked: slide the lock to use the whole DAQ's Init / Breakup">
       <Command small disabled onRun={() => undefined}>
@@ -199,6 +233,11 @@ export function RunControl({
           <Tag full label="STORAGE" on={rcc?.storage === "on"}>
             <Hold reserve={["mixed"]}>{rcc?.storage ?? "—"}</Hold>
           </Tag>
+          {rcc?.nas ? (
+            <Tag full label="TO" on={rcc.storage_place === "nas"}>
+              <Hold reserve={["mixed", "disk"]}>{rcc.storage_place ? { local: "disk", nas: "NAS", mixed: "mixed" }[rcc.storage_place] : "—"}</Hold>
+            </Tag>
+          ) : null}
         </span>
       }
       actions={
@@ -242,6 +281,11 @@ export function RunControl({
               Previous run log
             </Command>
           </span>
+          <span title="Adds the ECC values changed since the last run, e.g. CoBo[5] multiplicityLevel 2 -> 4">
+            <Command small disabled={!!pending} onRun={() => void addChanges()}>
+              {pending === "config changes" ? "…" : "Config changes"}
+            </Command>
+          </span>
         </span>
       ) : null}
       {control ? (
@@ -264,6 +308,12 @@ export function RunControl({
             {key("storage-on", "Storage on")}
             {key("storage-off", "Storage off")}
           </span>
+          {rcc?.nas ? (
+            <span className="gn-pair">
+              {placeKey("local", "Write to disk")}
+              {placeKey("nas", "Write to NAS")}
+            </span>
+          ) : null}
           <span className="gn-break" />
           {/* The whole DAQ's pair and its lock as one group: on a narrow screen the lock goes under Init. */}
           <span className="gn-first">
@@ -302,6 +352,15 @@ export function RunControl({
       ) : null}
       {/* The configuration in use changed on disk: the ECC still runs with the old one. */}
       {rcc?.in_use_changed ? <InUseChanged control={control} /> : null}
+      {/* Written to the NAS: said in words for as long as it is so. */}
+      {rcc?.nas && (rcc.storage_place === "nas" || rcc.storage_place === "mixed") ? (
+        <span className="gn-noterow tone-text-warn">
+          {rcc.storage_place === "mixed"
+            ? "The storages write to different places: pick Write to disk or Write to NAS"
+            : `Runs go straight to the NAS (${rcc.nas.free == null ? "?" : humanSize(rcc.nas.free)} free): if it stops during a run, that run is lost`}
+          {rcc.nas.error ? ` · ${rcc.nas.error}` : ""}
+        </span>
+      ) : null}
       {/* Why the run cannot start (or stop) now: one fixed line, empty when it can (rule 5). */}
       {control ? (
         <span className="gn-why tone-text-warn" title={runWhy ?? undefined}>

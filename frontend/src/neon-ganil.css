@@ -9,6 +9,7 @@
 .gn-files { font-family: var(--mantine-font-family-monospace); font-size: var(--neon-fs-small); color: var(--neon-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gn-runs { max-height: 520px; overflow: auto; }
 .gn-runs td { vertical-align: top; }
+.gn-changed { font-size: var(--neon-fs-small); white-space: normal; }
 /* Settings: a label over its box, a hint under it. */
 .gn-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .gn-field-label { font-size: var(--neon-fs-small); color: var(--neon-dim); }
@@ -29,6 +30,7 @@
 .gn-tight .neon-flags { row-gap: 2px; }
 .gn-sub { font-size: var(--neon-fs-small); color: var(--neon-dim); margin-top: 2px; }
 .gn-tight .neon-flags { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); font-size: var(--neon-fs-small); }
+.gn-cobo-pick { flex-wrap: nowrap; }
 .gn-nowrap { white-space: nowrap; } .gn-nowrap .gn-tags { flex-wrap: nowrap; }
 /* History: a run row opens to its files. */
 .gn-right { text-align: right; }

@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EQUIPMENT = [("ECC", "eccore"), ("NARVAL", "narval"), ("CoBo[0]", "actor"),
              ("Storage[0]", "storage"), ("Storage[1]", "storage")]
-STATE = {"sm": 1, "run": 100, "ecc": None, "narval": None, "storage": {"Storage[0]": True, "Storage[1]": True}}
+STATE = {"sm": 1, "run": 100, "ecc": None, "narval": None, "storage": {"Storage[0]": True, "Storage[1]": True},
+         "path": {"Storage[0]": "/local/run/mutant", "Storage[1]": "\\local\\run\\cobo0"}, "actor_path": {}, "stuck": set()}
 
 
 def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
@@ -37,7 +38,7 @@ def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
     if op == "rccEquipmentStateMachine":
         if not any(n == name for n, _ in EQUIPMENT):
             return refuse(f'The equipment "{name}" does not exist', "rccResponseSM")
-        own = STATE["ecc"] if name == "ECC" else STATE.get("narval") if name == "NARVAL" else None
+        own = STATE["ecc"] if name == "ECC" else STATE.get("narval")      # the actors go up and down with NARVAL
         return sm(STATE["sm"] if own is None else own)
     if op == "rccGetEquipmentCount":
         return "rccResponseInt", f"{ok}<ns:value>{len(EQUIPMENT)}</ns:value>"
@@ -46,6 +47,16 @@ def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
         return "rccResponseEquip", f"{ok}<ns:name>{n}</ns:name><ns:typestr>{t}</ns:typestr>"
     if op == "rccReadStorageFileName":
         return "rccResponseString", f"{ok}<ns:value>{'run.dat' if STATE['storage'].get(name) else 'X'}</ns:value>"
+    if op == "rccGetStoragePath":
+        return "rccResponseString", f"{ok}<ns:value>{STATE['path'][name]}</ns:value>"
+    if op == "rccSetStoragePath":           # "actor_path": where the actor really writes, taken at Init only
+        if STATE["sm"] in (3, 4):
+            return refuse("cannot modify storage path while storing")
+        if name in STATE["stuck"]:          # a test's storage that refuses once
+            STATE["stuck"].discard(name)
+            return refuse("No storage path")
+        STATE["path"][name] = args["val"]
+        return "rccResponse", ok
     if op == "rccGetStorageRunNumber":
         return "rccResponseInt", f"{ok}<ns:value>{STATE['run']}</ns:value>"
     if op == "rccGetExperimentName":
@@ -63,6 +74,7 @@ def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
         if STATE["sm"] not in (0, 1, 2):
             return refuse("Operation forbidden")
         STATE["sm"] = 2
+        STATE["actor_path"] = dict(STATE["path"])
         return "rccResponseString", f"{ok}<ns:value>Experiment initialized</ns:value>"
     if op == "rccStart":
         if STATE["sm"] != 2:
@@ -86,6 +98,8 @@ def answer(op: str, args: dict[str, str]) -> tuple[str, str]:
         return "rccResponseString", f'{ok}<ns:value>Equipment "{name}" exited</ns:value>'
     if op == "rccEquipmentInit":
         STATE["narval" if name == "NARVAL" else "ecc"] = 2
+        if name == "NARVAL":
+            STATE["actor_path"] = dict(STATE["path"])
         return "rccResponseString", f'{ok}<ns:value>Equipment "{name}" initialized</ns:value>'
     if op in ("rccStorageOn", "rccStorageOff"):
         if STATE["sm"] != 2:

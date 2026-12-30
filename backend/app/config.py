@@ -115,3 +115,7 @@ RCC_POLL = float(os.environ.get("RCC_POLL", "3"))
 #: here (a Mac with copies, a host bind mount). Empty: ask the RCC which
 #: configuration is loaded and read the folder out of the DAQ container.
 CONFIG_DIR = os.environ.get("GANIL_CONFIG_DIR", "")
+
+#: A NAS folder the runs may be written to instead of ACQ_ROOT/run, the same path on this machine
+#: and in the DAQ's container; one folder per storage in it, as in run/. Empty: no such choice (nas.py).
+NAS_DIR = os.environ.get("GANIL_NAS_DIR", "").rstrip("/")

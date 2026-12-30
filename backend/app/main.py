@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import access, elog, logs, mch, rcc, runlink, settings, timed
+from . import access, changes, elog, gdoc, logs, mch, nas, rcc, runlink, settings, timed
 from .config import BROADCAST_INTERVAL, DEFAULT_RUN_LIMIT, STATIC_DIR
 from .monitor import monitor
 
@@ -37,9 +37,12 @@ log = logging.getLogger("ganil")
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.load()
     elog.install(monitor)
+    monitor.on_run_started.append(changes.record)   # the configuration each run used
+    gdoc.install(monitor)           # the run log in a Google document
     runlink.install(monitor)        # other services attach to this run (lilak_daq)
     monitor.start()
     rcc.watch.start()
+    nas.start(lambda: rcc.watch.last().get("storage_place") in ("nas", "mixed"))
     if not elog.registered():
         log.info("not registered with elog yet; run boundaries will be watched but "
                  "not pushed. Register portal://ganil_daq_monitoring/api/elog.")
@@ -47,6 +50,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         rcc.watch.stop()
+        nas.stop()
+        gdoc.stop()
         monitor.stop()
 
 
@@ -216,20 +221,33 @@ async def command(verb: str, request: Request) -> dict:
     return result
 
 
+@app.post("/api/storage-place", tags=["control"], summary="Write the next runs to the local disk or the NAS: {to: local | nas}")
+async def storage_place(body: dict, request: Request) -> dict:
+    """Between runs only, every storage together. A failure leaves them where they were."""
+    to = body.get("to")
+    if to not in ("local", "nas"):
+        raise HTTPException(status_code=400, detail="{to: local | nas}")
+    caller = await run_in_threadpool(access.who, request)
+    result = await run_in_threadpool(rcc.watch.move, to, caller.get("name") or "standalone")
+    if not result["ok"]:
+        raise HTTPException(status_code=409, detail=result["reply"])
+    return result
+
+
 @app.get("/api/mch", tags=["control"], summary="The CoBo boards in the crate and their state (MCH)", dependencies=READ)
 async def mch_view() -> dict:
     return await run_in_threadpool(mch.view)
 
 
-@app.post("/api/mch/reboot", tags=["control"], summary="Reboot one CoBo: deactivate, then activate, at the MCH")
+@app.post("/api/mch/reboot", tags=["control"], summary="Reboot one CoBo or several together: deactivate, then activate, at the MCH")
 async def mch_reboot(body: dict, request: Request) -> dict:
-    """{slot}. Never while a run goes; only a slot the MCH lists as a CoBo."""
+    """{slot} or {slots: [...]}. Never while a run goes; only slots the MCH lists as a CoBo."""
     caller = await run_in_threadpool(access.who, request)
     try:
-        slot = body.get("slot")
-        if not isinstance(slot, int) or isinstance(slot, bool):
-            raise HTTPException(status_code=400, detail="slot: a number")
-        return await run_in_threadpool(mch.reboot, slot, caller.get("name") or "standalone", rcc.watch)
+        slots = body["slots"] if "slots" in body else [body.get("slot")]
+        if not isinstance(slots, list) or not slots or any(type(s) is not int for s in slots):
+            raise HTTPException(status_code=400, detail="slot: a number, or slots: a list of numbers")
+        return await run_in_threadpool(mch.reboot, slots, caller.get("name") or "standalone", rcc.watch)
     except mch.MchError as err:
         raise HTTPException(status_code=409, detail=str(err)) from None
 
@@ -324,6 +342,11 @@ async def write_settings(body: dict, request: Request) -> dict:
         settings.guard(body, code in (rcc.RUNNING, rcc.PAUSED), bool(timed.load()))
     except PermissionError as err:
         raise HTTPException(status_code=409, detail=str(err)) from err
+    last = rcc.watch.last()
+    if last.get("storage_place") in ("nas", "mixed"):
+        now = settings.current()
+        if any(k in body and str(body[k]).rstrip("/") != str(now[k]) for k in ("nas_dir", "acq_root")):
+            raise HTTPException(status_code=409, detail="the storages write to the NAS: put them back on the local disk first")
     try:
         values, changed = await run_in_threadpool(settings.save, body)
     except (ValueError, TypeError) as err:
@@ -336,6 +359,30 @@ async def write_settings(body: dict, request: Request) -> dict:
     rcc.record(caller.get("name") or "standalone", "settings", True,
                ", ".join(f"{k}={values[k]}" for k in changed) or "nothing changed")
     return {"values": values, "changed": changed}
+
+
+@app.get("/api/google-doc", dependencies=[Depends(_controller)], tags=["control"], summary="The run log in a Google document: which, on or off, what waits (who controls this DAQ only)")
+async def google_doc() -> dict:
+    return await run_in_threadpool(gdoc.view)
+
+
+@app.put("/api/google-doc", tags=["control"], summary="{doc?: link, on?: bool, key?: a service account's key file}")
+async def google_doc_save(body: dict, request: Request) -> dict:
+    try:
+        said = await run_in_threadpool(gdoc.save, body)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    caller = await run_in_threadpool(access.who, request)
+    rcc.record(caller.get("name") or "standalone", "google-doc", True, said)
+    return await run_in_threadpool(gdoc.view)
+
+
+@app.post("/api/google-doc/check", tags=["control"], summary="Can the document be written to? Writes nothing")
+async def google_doc_check() -> dict:
+    try:
+        return await run_in_threadpool(gdoc.check)
+    except gdoc.DocError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
 
 
 @app.get("/api/rcc/config", dependencies=READ, tags=["run"], summary="The configuration file the run control has loaded")
@@ -497,6 +544,20 @@ async def xcfg_favorite(body: dict, request: Request) -> dict:
         raise HTTPException(status_code=400, detail=str(err)) from err
 
 
+@app.get("/api/rcc/config-changes", dependencies=READ, tags=["run"],
+         summary="ECC values changed since the last run, as a line for the run log")
+async def config_changes() -> dict:
+    try:
+        return await run_in_threadpool(changes.since_last_run)
+    except (OSError, ValueError, rcc.RCCError) as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@app.get("/api/config-history", dependencies=READ, tags=["run"], summary="For each run, the ECC values changed since the run before it")
+async def config_history() -> dict:
+    return {"runs": await run_in_threadpool(changes.by_run)}
+
+
 @app.get("/api/rcc/next-note", tags=["run"], summary="The note waiting for the next run")
 async def get_next_note() -> dict:
     return {"note": await run_in_threadpool(rcc.next_note)}
@@ -522,8 +583,12 @@ async def log_read(key: str, limit: int = 500) -> dict:
 
 
 @app.get("/api/audit", dependencies=READ, tags=["control"], summary="Commands sent, newest first")
-async def audit(limit: int = 50) -> dict:
-    return {"entries": rcc.audit(max(1, min(limit, 500)))}
+async def audit(request: Request, limit: int = 50) -> dict:
+    entries = rcc.audit(max(1, min(limit, 500)))
+    if not (await run_in_threadpool(access.who, request)).get("control"):
+        # Which document and whose key: for who controls this DAQ, as /api/google-doc is.
+        entries = [{**e, "reply": "changed"} if e.get("command") == "google-doc" else e for e in entries]
+    return {"entries": entries}
 
 
 @app.get("/api/runs", tags=["run"], summary="Every run attempt, newest first")

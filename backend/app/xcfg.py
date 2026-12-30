@@ -294,7 +294,14 @@ def children(root: Node, keys: list[tuple[str, str]]) -> list[dict]:
         child_keys = list(keys) + [key]
         # ConfigNode::resolve(): an attribute overrides when one of its default
         # objects has the same index.
-        override = any(d.index == found.index for d, _ in _inherited(root, child_keys, found))
+        defaults = [d for d, _ in _inherited(root, child_keys, found)]
+        override = any(d.index == found.index for d in defaults)
+        # A value written without its range (CoBo[5]'s own defaults): the choices the nearest
+        # default lists for it, to pick from. Not its range -- cconfiged gives it none.
+        choices = None
+        if not found.is_object and not found.attrs.get("range"):
+            choices = next((r for r in (d.attrs.get("range") for d in defaults)
+                            if (parse_range(r) or {}).get("kind") == "enum"), None)
         rows.append({
             "name": key[0],
             "index": key[1],
@@ -302,6 +309,7 @@ def children(root: Node, keys: list[tuple[str, str]]) -> list[dict]:
             "value": None if found.is_object else found.value,
             "unit": found.attrs.get("unit"),
             "range": found.attrs.get("range"),
+            "choices": choices,
             "bl": level,
             "override": override,
             "from": None if level == 0 else ".".join(f"{n}[{i}]" if i else n for n, i in found.path()),

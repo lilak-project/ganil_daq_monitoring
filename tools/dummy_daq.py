@@ -89,7 +89,7 @@ def answer(acq: Path, exp: str, op: str, args: dict[str, str]) -> tuple[str, str
         say(acq, "rcc", "received START")
         if storing:
             say(acq, "rcc", f"starting storage of run #{state['run']}")
-            path = acq / "run" / f"run_{state['run']:04d}.dat.{datetime.now(timezone.utc):%d-%m-%y_%Hh%Mm%Ss}"
+            path = Path(state["actor_path"].get("Storage[0]") or state["path"]["Storage[0]"]) / f"run_{state['run']:04d}.dat.{datetime.now(timezone.utc):%d-%m-%y_%Hh%Mm%Ss}"
             path.touch()
             open_file.append(path)
     elif op == "rccStop" and before in (3, 4):
@@ -113,8 +113,11 @@ if __name__ == "__main__":
     setup(exp, configs)
     acq = exp / "acquisition"
     # The run counter goes on from the files already there.
-    runs = [int(p.name[4:8]) for p in (acq / "run").glob("run_[0-9][0-9][0-9][0-9].dat.*")]
+    runs = [int(p.name[4:8]) for p in (acq / "run").rglob("run_[0-9][0-9][0-9][0-9].dat.*")]
     fake_rcc.STATE["run"] = max(runs, default=0) + 1
+    for name, folder in (("Storage[0]", "cobo0"), ("Storage[1]", "mutant")):
+        (acq / "run" / folder).mkdir(exist_ok=True)
+        fake_rcc.STATE["path"][name] = str(acq / "run" / folder)
     fake_rcc.answer = lambda op, args: answer(acq, exp.name, op, args)
     threading.Thread(target=grow, daemon=True).start()
     # The eleven components the page looks for by command line: sleepers that carry the names,

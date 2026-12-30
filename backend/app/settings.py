@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 from . import config
@@ -29,6 +30,7 @@ DEFAULTS = {
     "rcc_port": config.RCC_PORT,
     "rcc_poll": config.RCC_POLL,
     "config_dir": config.CONFIG_DIR,
+    "nas_dir": config.NAS_DIR,
 }
 
 #: Where the experiments sit side by side: two levels above the acquisition
@@ -47,6 +49,7 @@ def current() -> dict:
         "rcc_port": config.RCC_PORT,
         "rcc_poll": config.RCC_POLL,
         "config_dir": config.CONFIG_DIR,
+        "nas_dir": config.NAS_DIR,
     }
 
 
@@ -114,7 +117,21 @@ def validate(values: dict) -> dict:
         if not holds_xcfg(folder):
             raise ValueError(f"configuration folder: {folder} holds no .xcfg file (nor its describe/, configure/)")
     out["config_dir"] = folder
+    out["nas_dir"] = nas_folder(out.get("nas_dir"))
     return out
+
+
+def nas_folder(value: object) -> str:
+    """The NAS folder cleaned, judged by its name only: a NAS that is away would hang whoever looks at it."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    folder = os.path.normpath(text)
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", folder) or folder.startswith("//"):
+        raise ValueError(f"NAS folder: {text!r} is not an absolute path (letters, digits, _ . - /)")
+    if len(Path(folder).parts) < 3 or any(folder == s or folder.startswith(s + "/") for s in SYSTEM):
+        raise ValueError(f"NAS folder: {folder} is too near the top of the disk, or a system folder")
+    return folder
 
 
 #: The aws_shell wrapper (tools/aws_shell) that keeps the NARVAL_AWS_SHELL
@@ -161,10 +178,11 @@ def apply(values: dict) -> None:
     config.RCC_PORT = int(values["rcc_port"])
     config.RCC_POLL = float(values["rcc_poll"])
     config.CONFIG_DIR = values.get("config_dir", "") or ""
+    config.NAS_DIR = values.get("nas_dir", "") or ""
 
 
 #: What each experiment remembers (everything but the folder itself).
-PER_EXPERIMENT = ("rcc_host", "rcc_port", "rcc_poll", "config_dir")
+PER_EXPERIMENT = ("rcc_host", "rcc_port", "rcc_poll", "config_dir", "nas_dir")
 
 
 def _read() -> dict:
@@ -197,7 +215,7 @@ def load() -> None:
 
 
 #: What a run depends on: not changed under a run going or a timer waiting.
-RUN_BOUND = ("acq_root", "rcc_host", "rcc_port")
+RUN_BOUND = ("acq_root", "rcc_host", "rcc_port", "nas_dir")
 
 
 def guard(values: dict, running: bool, timed: bool) -> None:

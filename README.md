@@ -23,6 +23,21 @@ and settings change is a line in `data/audit.jsonl`. Without a DAQ:
 (run control, logs, a growing data file, the eleven components):
 `python3 tools/dummy_daq.py <experiment folder> [port] [configurefiles]`.
 
+**Write to disk / Write to NAS** (Control; only when Settings names a NAS folder) moves every storage
+actor's path (`rccSetStoragePath`) between `run/<cobo0…>` and
+`<NAS folder>/<cobo0…>`: only while NARVAL is broken up, because an actor takes its path once, at
+NARVAL's Init (told later, it answers with the new path and writes to the old one); after a file written there is seen from the DAQ container's
+side (`/proc/<pid>/root`), all of them or none. It lives in the run control's memory: a configuration
+loaded again writes to the disk again. Start is refused while the NAS does not answer or is nearly
+full. A NAS that stops **during** a run still loses that run (`backend/app/nas.py`). The NAS must be
+mounted at the same path in the container.
+
+**Run log in a Google document** (Control → Settings; `backend/app/gdoc.py`): each run with the storage
+on is written when it starts (`Run 513:  13:32`, the note under it) and its end, length and size are
+added after it stops. A Google service account writes it: its key file is uploaded there and kept in
+`data/google_doc_key.json` (0600), and the document is shared with its e-mail as Editor. What could
+not be written waits and is tried again every minute; Google away never holds a run.
+
 **Settings** (Control → Settings) pick the experiment — any folder beside the
 current one with `acquisition/log` in it — and the RCC's host, port and polling
 interval. They are saved in `data/settings.json` and applied at once; the

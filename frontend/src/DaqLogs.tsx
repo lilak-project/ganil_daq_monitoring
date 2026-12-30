@@ -62,21 +62,31 @@ export function DaqLogs({ big, onBig }: { big: boolean; onBig: () => void }) {
       } catch (err) {
         if (alive) setError(String(err))
       }
+      // The next read waits for this one, so slow answers do not pile up.
+      if (alive) id = window.setTimeout(load, 1000)
     }
+    let id = 0
     void load()
-    const id = window.setInterval(load, 3000)
     return () => {
       alive = false
-      window.clearInterval(id)
+      window.clearTimeout(id)
     }
   }, [tab])
 
   const q = find.trim().toLowerCase()
-  const rows = (log?.entries ?? [])
+  // An entry is known by its time and text, so an open one stays open as new lines arrive. The ECC
+  // writes the same line several times a second: those are numbered, oldest first (new ones come on
+  // top) -- two rows with one key and React leaves old rows standing among the new.
+  const times = new Map<string, number>()
+  const keyed = [...(log?.entries ?? [])].reverse().map((e) => {
+    const same = `${e.file}|${e.at}|${e.who}|${e.text}`
+    const n = (times.get(same) ?? 0) + 1
+    times.set(same, n)
+    return { ...e, k: `${same}|${n}` }
+  }).reverse()
+  const rows = keyed
     .filter((e) => !q || `${e.level} ${e.who} ${e.text} ${e.more}`.toLowerCase().includes(q))
   const missing = (log?.files ?? []).filter((f) => !f.exists)
-  // An entry is keyed by its time and text, so an open one stays open as new lines arrive.
-  const id = (e: Entry) => `${e.at}|${e.who}|${e.text}`
   const toggle = (k: string) => {
     const next = new Set(openIds)
     if (next.has(k)) next.delete(k)
@@ -109,11 +119,11 @@ export function DaqLogs({ big, onBig }: { big: boolean; onBig: () => void }) {
         <table className="gn-recent gn-log">
           <tbody>
             {rows.map((e) => {
-              const k = id(e)
+              const k = e.k
               const has = !!(e.more || e.thrown || (e.props && Object.keys(e.props).length))
               const isOpen = openIds.has(k)
               return (
-                <Fragment key={`${k}|${e.file}`}>
+                <Fragment key={k}>
                   <tr className={has ? "gn-click" : undefined} onClick={() => has && toggle(k)}>
                     <td className="tabular faint">{stamp(e.at)}</td>
                     <td className={levelTone(e.level)}>{e.level}</td>

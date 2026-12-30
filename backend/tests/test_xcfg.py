@@ -74,7 +74,17 @@ def test_nest_iterate():
     assert listed([("A", "0"), ("B", "0")]) == [("C", "0", 0), ("C", "*", 1)]
 
 
+def test_choices_of_a_default():
+    """A value written without its range is offered the choices a default of it lists; its own range stays none."""
+    root = xcfg.parse("""<S><I id="*"><t range="{a, b}">a</t><n range="[0, 3]">1</n></I>
+        <I id="5"><t>b</t><n>2</n></I><I id="6"><t range="{b, c}">b</t></I></S>""")
+    rows = lambda i: {r["name"]: (r["range"], r["choices"], r["valid"]) for r in xcfg.children(root, [("I", i)])}
+    assert rows("5") == {"t": (None, "{a, b}", True), "n": (None, None, True)}, rows("5")
+    assert rows("6")["t"] == ("{b, c}", None, True) and rows("*")["t"] == ("{a, b}", None, True)
+
+
 if __name__ == "__main__":
+    test_choices_of_a_default()
     test_nest_iterate()
     test_config1()
     test_config2()

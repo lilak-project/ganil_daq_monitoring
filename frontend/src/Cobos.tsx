@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { Checkbox } from "@mantine/core"
 import { Command, NoticeLine, Panel, StateDot } from "@neon"
 
 import type { Rcc } from "./RunControl"
 
 type Board = { slot: number; fru: number; addr: string; name: string; state: string; state_text: string; busy: string | null; checked: boolean }
 const ALL = -1
+const PICKED = -2
 
 type Mch = { enabled: boolean; url?: string; boards: Board[]; error: string | null }
 
@@ -18,7 +20,7 @@ export function coboBlocked(rcc: Rcc | null | undefined): string | null {
 
 /**
  * The CoBo boards in the crate, as the MicroTCA MCH lists them, and -- in
- * Control -- a Reboot for each: the MCH switches the board off (M1) and on
+ * Control -- a Reboot for each, or for those ticked, together: the MCH switches the board off (M1) and on
  * again (M4), as its FRU Hotswap page does. Only with the ECC broken
  * up, alone or with the whole DAQ (the server refuses it too). Hidden when no MCH is set for this service.
  */
@@ -26,6 +28,7 @@ export function Cobos({ control, blocked }: { control: boolean; blocked: string 
   const [mch, setMch] = useState<Mch | null>(null)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState<number | null>(null)
+  const [ticked, setTicked] = useState<number[]>([])
 
   const load = useCallback(() => {
     fetch("api/mch")
@@ -42,19 +45,23 @@ export function Cobos({ control, blocked }: { control: boolean; blocked: string 
   if (!mch) return <Panel title="CoBo boards"><div className="faint">asking the MCH…</div></Panel>
   if (!mch.enabled) return <Panel title="CoBo boards"><div className="faint">No MCH is set for this service (GANIL_MCH_URL).</div></Panel>
 
+  const picked = mch.boards.filter((b) => b.checked && ticked.includes(b.slot))
+  const names = (list: Board[]) => list.map((b) => b.name).join(", ")
   type Kind = "reboot" | "on" | "off"
   const WORD: Record<Kind, string> = { reboot: "switching off and on", on: "Activate", off: "Deactivate" }
 
-  /** One board, or every board (b null). Reboot = all off, then all on; on/off = only that half. */
-  const act = async (kind: Kind, b: Board | null) => {
-    setBusy(b ? b.slot : ALL)
-    setSaid({ ok: true, text: `${b ? b.name : "Every CoBo"}: ${WORD[kind]} at the MCH…` })
+  /** One board, those ticked (a list; reboot only), or every board (b null). Reboot = all off, then all on; on/off = only that half. */
+  const act = async (kind: Kind, b: Board | Board[] | null) => {
+    const many = Array.isArray(b)
+    setBusy(many ? PICKED : b ? b.slot : ALL)
+    setSaid({ ok: true, text: `${many ? names(b) : b ? b.name : "Every CoBo"}: ${WORD[kind]} at the MCH…` })
     const [url, body] = kind === "reboot"
-      ? [b ? "api/mch/reboot" : "api/mch/reboot-all", b ? { slot: b.slot } : {}]
-      : ["api/mch/switch", { on: kind === "on", ...(b ? { slot: b.slot } : { all: true }) }]
+      ? [b ? "api/mch/reboot" : "api/mch/reboot-all", many ? { slots: b.map((x) => x.slot) } : b ? { slot: b.slot } : {}]
+      : ["api/mch/switch", { on: kind === "on", ...(b && !many ? { slot: b.slot } : { all: true }) }]
     try {
       const answer = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       const data = await answer.json().catch(() => ({}))
+      if (many && answer.ok && data.ok) setTicked([])
       setSaid(answer.ok ? { ok: !!data.ok, text: data.reply ?? "done" } : { ok: false, text: data.detail ?? answer.statusText })
     } catch (err) {
       setSaid({ ok: false, text: String(err) })
@@ -86,6 +93,13 @@ export function Cobos({ control, blocked }: { control: boolean; blocked: string 
       actions={
         <span className="gn-tags">
           <span className="faint" title="the MicroTCA shelf manager">{mch.url}</span>
+          {control ? (
+            // A new choice is a new key, so a press armed for the old one does not reboot the new.
+            <Command key={picked.map((b) => b.slot).join()} small danger disabled={!!blocked || busy !== null || !picked.length}
+              confirm={`Reboot these ${picked.length}?`} onRun={() => void act("reboot", picked)}>
+              {busy === PICKED ? "working…" : `Reboot selected (${picked.length})`}
+            </Command>
+          ) : null}
           {control ? <span className="faint">all:</span> : null}
           {control ? keys(null) : null}
         </span>
@@ -96,7 +110,15 @@ export function Cobos({ control, blocked }: { control: boolean; blocked: string 
         <tbody>
           {mch.boards.map((b) => (
             <tr key={b.slot}>
-              <td>{control ? <NameField board={b} onSaved={setMch} /> : <b>{b.name}</b>}</td>
+              <td>
+                <span className="gn-tags gn-cobo-pick">
+                  {control ? (
+                    <Checkbox aria-label={`select ${b.name} to reboot it with others`} disabled={busy !== null || !b.checked} checked={ticked.includes(b.slot)}
+                      onChange={() => setTicked((t) => (t.includes(b.slot) ? t.filter((s) => s !== b.slot) : [...t, b.slot]))} />
+                  ) : null}
+                  {control ? <NameField board={b} onSaved={setMch} /> : <b>{b.name}</b>}
+                </span>
+              </td>
               <td className="faint tabular">AMC{String(b.slot).padStart(2, "0")} · {b.addr} FRU {b.fru}</td>
               <td>
                 <StateDot tone={b.state === "M4" ? "ok" : b.state === "M1" ? "alarm" : "warn"} reserve={["M4 Active", "M1 Inactive", "M3 Activation in Progress"]}>

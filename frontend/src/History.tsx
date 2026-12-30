@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react"
+import { Fragment, useEffect, useMemo, useState } from "react"
 import { Table } from "@mantine/core"
 import { Command, Panel } from "@neon"
 
@@ -59,6 +59,17 @@ export function History({ attempts, orphans, runDir }: { attempts: Attempt[]; or
       else next.add(k)
       return next
     })
+  /** For each run whose ECC configuration differs from the run before it: what changed. */
+  const [changed, setChanged] = useState<Record<string, { since: number; items: string[] }>>({})
+  const latest = attempts.length ? key(attempts[0]) : ""
+  useEffect(() => {
+    let gone = false
+    // A new run's configuration is kept a few seconds after its start: asked again then.
+    const load = () => fetch("api/config-history").then((r) => (r.ok ? r.json() : null)).then((d) => { if (d && !gone) setChanged(d.runs) }).catch(() => undefined)
+    void load()
+    const id = window.setTimeout(load, 10000)
+    return () => { gone = true; window.clearTimeout(id) }
+  }, [latest])
   const total = attempts.reduce((sum, a) => sum + a.size, 0)
 
   return (
@@ -121,6 +132,13 @@ export function History({ attempts, orphans, runDir }: { attempts: Attempt[]; or
                       </Table.Td>
                       <Table.Td style={{ whiteSpace: "pre-wrap" }}>
                         {attempt.note}
+                        {changed[k] ? (
+                          <div className="gn-changed" title={`ECC values changed since run ${changed[k].since}:\n${changed[k].items.join("\n")}`}>
+                            <span className="faint">config since run {changed[k].since}: </span>
+                            {changed[k].items.slice(0, 6).join("; ")}
+                            {changed[k].items.length > 6 ? <span className="faint"> and {changed[k].items.length - 6} more</span> : null}
+                          </div>
+                        ) : null}
                         {attempt.followers?.length ? (
                           <div className="faint" title="Services attached to this run (Settings of theirs: attach), and the run each made">
                             {attempt.followers.map((f) => `${f.follower} run ${f.their_run}`).join(" · ")}

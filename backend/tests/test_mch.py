@@ -10,6 +10,7 @@ M-state: deactivate takes it to M1, activate to M4. Nothing real is reached.
 import os
 import tempfile
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -32,6 +33,7 @@ STATES = {6: "M1", 8: "M4", 11: "M4"}
 SENT: list[dict] = []
 STICK = set()          # FRUs that ignore deactivate
 FAIL = set()           # FRUs whose state the MCH stops answering once they are off
+LOSE = {"every": 0, "n": 0}   # every: the MCH has no session for this many of each every+1 requests
 CUT = set()            # what the MCH answers cut short (http.client.IncompleteRead): "sdr", or a FRU once off
 
 
@@ -64,6 +66,12 @@ class Mch(BaseHTTPRequestHandler):
     def do_GET(self):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
         cmd = q.get("command")
+        LOSE["n"] += 1
+        if LOSE["every"] and LOSE["n"] % (LOSE["every"] + 1):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"<html><pre>Unable to connect to server: RMCP+ session undefined error</pre></html>")
+            return
         if cmd == "list_sdr":
             body = SDR
             if "sdr" in CUT:
@@ -111,18 +119,18 @@ def test_mch():
     v = mch.view()
     assert [(b["slot"], b["fru"], b["name"], b["state"], b["checked"]) for b in v["boards"]] == [
         (2, 6, "AMC02", "M1", True), (4, 8, "CoBo[0]", "M4", True), (7, 11, "AMC07", "M4", True)], v
-    refused(mch.reboot, 4, "t", RUN, why="Stop and ECC breakup first")
-    refused(mch.reboot, 5, "t", IDLE, why="no CM044 in slot 5")
-    refused(mch.reboot, 31, "t", IDLE, why="no CM044")              # the MUTANT is not a CoBo
-    r = mch.reboot(4, "t", IDLE)
+    refused(mch.reboot, [4], "t", RUN, why="Stop and ECC breakup first")
+    refused(mch.reboot, [5], "t", IDLE, why="no CM044 in slot 5")
+    refused(mch.reboot, [31], "t", IDLE, why="no CM044")              # the MUTANT is not a CoBo
+    r = mch.reboot([4], "t", IDLE)
     assert r["ok"] and r["states"][4] == "M4", r
     assert SENT == [{"cmd": "deactivate", "fru": 8, "addr": "0x82"}, {"cmd": "activate", "fru": 8, "addr": "0x82"}]
-    r = mch.reboot(2, "t", IDLE)                                     # an inactive board: off (already), on
+    r = mch.reboot([2], "t", IDLE)                                     # an inactive board: off (already), on
     assert r["ok"] and STATES[6] == "M4"
     mch.OFF_WAIT = 0.3
     STICK.add(11)
     SENT.clear()
-    r = mch.reboot(7, "t", IDLE)                                     # never reached M1: not switched on
+    r = mch.reboot([7], "t", IDLE)                                     # never reached M1: not switched on
     assert not r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"], (r, SENT)
     STICK.clear()
     SENT.clear()
@@ -130,6 +138,11 @@ def test_mch():
     r = mch.reboot_all("t", IDLE)                                    # all off first, then all on
     assert r["ok"] and [s["cmd"] for s in SENT] == ["deactivate"] * 3 + ["activate"] * 3, SENT
     assert all(STATES[f] == "M4" for f in (6, 8, 11))
+    SENT.clear()
+    refused(mch.reboot, [4, 5], "t", IDLE, why="in slot 5; nothing sent")    # one not listed: none is touched
+    r = mch.reboot([7, 4, 4], "t", IDLE)                             # two picked: both off, both on, the third untouched
+    assert r["ok"] and [(x["cmd"], x["fru"]) for x in SENT] == [
+        ("deactivate", 8), ("deactivate", 11), ("activate", 8), ("activate", 11)], SENT
     SENT.clear()
     refused(mch.switch, 4, False, "t", RUN, why="Stop and ECC breakup first")    # no Deactivate during a run
     r = mch.switch(4, False, "t", IDLE)
@@ -144,10 +157,30 @@ def test_mch():
     try:
         g = rcc.gates({"reachable": False, "error": "down"})
         assert "CoBo" in g["init"] and "CoBo" in g["start"] and g["stop"] == "down", g
-        refused(mch.reboot, 4, "t", IDLE, why="Another CoBo command")
+        refused(mch.reboot, [4], "t", IDLE, why="Another CoBo command")
     finally:
         mch._release()
     assert "CoBo" not in rcc.gates({"reachable": False, "error": "down"})["init"]
+
+    # The MCH has no session now and then (seen at atomx): asked again, no board left off or taken for another.
+    LOSE.update(every=2, n=0)
+    SENT.clear()
+    r = mch.reboot([2, 4, 7], "lossy", IDLE)
+    assert r["ok"] and [x["cmd"] for x in SENT] == ["deactivate"] * 3 + ["activate"] * 3, (r, SENT)
+    LOSE.update(every=10**6, n=0)                                    # never a session: refused, and said so
+    refused(mch.reboot, [4], "lossy", IDLE, why="could not open its session")
+    assert mch._state("0x82", 8)[0] == "?" and not mch.busy()
+    n = LOSE["n"]                                                    # a failed reading asks about one board, then rests
+    mch.REFRESH, mch.REST = 0.1, 1.5
+    mch._forget()
+    assert "not about its boards" in mch.view()["error"] and LOSE["n"] - n == mch.TRIES, LOSE["n"] - n
+    time.sleep(1)
+    assert mch.view()["error"] and LOSE["n"] - n == mch.TRIES
+    LOSE.update(every=0)
+    time.sleep(1.8)
+    assert len(mch.view()["boards"]) == 3 and not mch.view()["error"]    # and comes back by itself
+    mch.REFRESH, mch.REST = 30, 60
+    LOSE.update(every=0)
 
     # The MCH fails half way: every board sent deactivate is sent activate again, and the audit names them.
     FAIL.add(8)
@@ -166,13 +199,13 @@ def test_mch():
     # A cut-off answer (not an OSError): the lock is let go, and a board off is switched on and named.
     CUT.add("sdr")
     mch._found = (0.0, [])
-    refused(mch.reboot, 4, "t", IDLE, why="did not answer")
+    refused(mch.reboot, [4], "t", IDLE, why="did not answer")
     assert not mch.busy(), "the CoBo lock leaked: Init and Start would stay refused"
     CUT.clear()
     CUT.add(8)
     SENT.clear()
     try:
-        mch.reboot(4, "t", IDLE)
+        mch.reboot([4], "t", IDLE)
     except mch.MchError as err:
         assert "IncompleteRead" in str(err) and "activate sent again to CoBo[0]" in str(err), err
     else:
@@ -181,11 +214,11 @@ def test_mch():
     CUT.clear()
     cut = [a for a in rcc.audit(50) if "IncompleteRead" in a["reply"] and "activate sent again" in a["reply"]]
     assert len(cut) == 1, cut
-    lines = [a for a in rcc.audit(50) if "cobo-reboot" in a.get("command", "")]
+    lines = [a for a in rcc.audit(50) if "cobo-reboot" in a.get("command", "") and a["who"] != "lossy"]
     rescued = [a for a in lines if "activate sent again to AMC02, CoBo[0]" in a["reply"]]
     assert len(rescued) == 1 and not rescued[0]["ok"], lines
     lines = [a for a in lines if a not in rescued and a not in cut]
-    assert len(lines) == 6 and [a["ok"] for a in lines].count(True) == 3, lines
+    assert len(lines) == 7 and [a["ok"] for a in lines].count(True) == 4, lines
 
 
 def test_names_file_not_an_object():
@@ -214,7 +247,7 @@ def test_bad_input():
                  {"slot": "4", "on": False}, {"on": False}, {"on": False, "all": "yes"}):
         r = c.post("api/mch/switch", json=body)
         assert r.status_code == 400, (body, r.status_code, r.text)
-    for body in ({}, {"slot": True}, {"slot": "4"}):
+    for body in ({}, {"slot": True}, {"slot": "4"}, {"slots": []}, {"slots": [4, "7"]}, {"slots": 4}):
         assert c.post("api/mch/reboot", json=body).status_code == 400, body
     assert len(SENT) == before
     assert c.post("api/mch/switch", json={"slot": 4, "on": True}).status_code == 200   # the page's own body still goes

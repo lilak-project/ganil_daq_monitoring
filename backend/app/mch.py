@@ -28,7 +28,6 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 
 MCH_URL = os.environ.get("GANIL_MCH_URL", "").rstrip("/")
 BOARD_NAME = os.environ.get("GANIL_MCH_COBO_NAME", "CM044")
@@ -37,8 +36,11 @@ TIMEOUT = float(os.environ.get("GANIL_MCH_TIMEOUT", "10"))
 OFF_WAIT = float(os.environ.get("GANIL_MCH_OFF_WAIT", "30"))
 ON_WAIT = float(os.environ.get("GANIL_MCH_ON_WAIT", "90"))
 STEP = float(os.environ.get("GANIL_MCH_STEP", "2"))
-#: How often the states are read again while the CoBo tab is open.
-REFRESH = float(os.environ.get("GANIL_MCH_REFRESH", "5"))
+#: How often the states are read again while the CoBo tab is open, and how long the MCH is left
+#: alone after a reading that failed. Rare on purpose: read every 5 s, atomx's MCH stopped
+#: answering one afternoon (2026-12-29; whether the reading did it is not known).
+REFRESH = float(os.environ.get("GANIL_MCH_REFRESH", "30"))
+REST = float(os.environ.get("GANIL_MCH_REST", "60"))
 
 _lock = threading.Lock()                     # one reboot at a time
 _found: tuple[float, list[dict]] = (0.0, [])
@@ -88,7 +90,30 @@ def _names() -> dict[int, str]:
     return out
 
 
+#: What the MCH's web page says when it could not open its own session (now and then, more
+#: when asked twice at once): the command was not carried out, so it is asked again.
+NO_SESSION = "Unable to connect to server"
+TRIES = 6
+_line = threading.Lock()                     # one question to the MCH at a time
+
+
+class MchNoSession(MchError):
+    pass
+
+
 def _get(**params: str) -> str:
+    """One GET of the MCH's cgi; the answer as text (tags out). Asked again when the MCH had no session."""
+    for n in range(TRIES):
+        if n:
+            time.sleep(min(STEP, 1))
+        with _line:
+            text = _get_once(**params)
+        if NO_SESSION not in text:
+            return text
+    raise MchNoSession(f"the MCH at {MCH_URL} could not open its session in {TRIES} tries ({NO_SESSION})")
+
+
+def _get_once(**params: str) -> str:
     """One GET of the MCH's cgi; the answer as text (tags out)."""
     url = f"{MCH_URL}/get_params.cgi?{urllib.parse.urlencode({'page_ID': '1', 'page_heading': 'x', **params})}"
     try:
@@ -100,7 +125,10 @@ def _get(**params: str) -> str:
 
 
 def _state(addr: str, fru: int) -> tuple[str, str, str | None]:
-    text = _get(command="get_fru_state", param_a=addr, param_f=str(fru))
+    try:
+        text = _get(command="get_fru_state", param_a=addr, param_f=str(fru))
+    except MchNoSession:
+        return "?", NO_SESSION, None        # unknown, not a failure: a wait asks again
     m, e = STATE.search(text), ENTITY.search(text)
     return (m.group(1), m.group(2), e.group(1).lower() if e else None) if m else ("?", text.strip()[-120:], None)
 
@@ -129,9 +157,11 @@ def boards(fresh: bool = False) -> list[dict]:
 def _read() -> dict:
     try:
         found = boards()
-        # The MCH answers one at a time (a second a board): a few asked at once at most.
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            states = list(pool.map(lambda b: _state(b["addr"], b["fru"]), found))
+        states = []
+        for b in found:                             # one at a time (_line), a second a board
+            states.append(_state(b["addr"], b["fru"]))
+            if states[-1][1] == NO_SESSION:         # it has none for the others either: leave it alone
+                raise MchError(f"the MCH at {MCH_URL} answers, but not about its boards ({NO_SESSION}); asked again in {REST:.0f} s")
         out = [{**b, "state": code, "state_text": word, "checked": instance == b["instance"]}
                for b, (code, word, instance) in zip(found, states)]
         return {"enabled": True, "url": MCH_URL, "boards": out, "error": None, "at": time.time()}
@@ -148,9 +178,10 @@ def _keep_reading() -> None:
     """Re-read the MCH while someone is looking (asked in the last minute), then stop."""
     global _last, _reader
     while time.time() - _asked < 60:
-        if not busy():              # the command's own waits are the MCH's one line meanwhile
+        last = _last                # none after a command: the next view reads
+        if last and not busy() and time.time() - last["at"] >= (REST if last["error"] else REFRESH):
             _last = _read()
-        time.sleep(REFRESH)
+        time.sleep(min(1, REFRESH))
     _reader = None
 
 
@@ -212,6 +243,8 @@ def _wait(b: dict, want: str, seconds: float) -> str:
 
 def _checked(board: dict) -> str:
     code, _, instance = _state(board["addr"], board["fru"])
+    if code == "?" and instance is None:
+        raise MchError(f"The MCH did not tell the state of {board['name']} (slot {board['slot']}); nothing sent. Try again.")
     if instance != board["instance"]:
         raise MchError(f"FRU {board['fru']} at {board['addr']} is not the board in slot {board['slot']}; nothing sent.")
     return code
@@ -325,18 +358,20 @@ def _take(who: str, label: str, daq, need_broken_up: bool) -> None:
             raise MchError("Another CoBo command is going; wait for it.")
 
 
-def reboot(slot: int, who: str, daq) -> dict:
-    """One board: deactivate, wait for M1, activate, wait for M4. Only with the ECC broken up."""
-    label = f"cobo-reboot slot {slot}"
-    _take(who, label, daq, True)
+def reboot(slots: list[int], who: str, daq) -> dict:
+    """The boards picked, together: deactivate, wait for M1, activate, wait for M4. Only with
+    the ECC broken up. One slot the MCH does not list and nothing is sent to any."""
+    _take(who, "cobo-reboot slot " + ", ".join(map(str, slots)), daq, True)
     try:
-        board = next((b for b in boards(fresh=True) if b["slot"] == slot), None)
-        if board is None:
-            raise MchError(f"The MCH lists no {BOARD_NAME} in slot {slot}.")
+        listed = {b["slot"]: b for b in boards(fresh=True)}
+        missing = [str(s) for s in slots if s not in listed]
+        if missing or not slots:
+            raise MchError(f"The MCH lists no {BOARD_NAME} in slot {', '.join(missing) or '(none picked)'}; nothing sent.")
+        found = [listed[s] for s in sorted(set(slots))]
     except BaseException:                  # whatever went wrong, the lock is not kept
         _release()
         raise
-    return _cycle([board], who, f"cobo-reboot {board['name']} (slot {slot})")
+    return _cycle(found, who, "cobo-reboot " + ", ".join(f"{b['name']} (slot {b['slot']})" for b in found))
 
 
 def reboot_all(who: str, daq) -> dict:

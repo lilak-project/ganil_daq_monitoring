@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
 import { Command, Events, FileDialog, NoticeLine, Panel } from "@neon"
+import { GoogleDoc } from "./GoogleDoc"
 
-type Values = { acq_root: string; rcc_host: string; rcc_port: number; rcc_poll: number; config_dir: string }
+type Values = { acq_root: string; rcc_host: string; rcc_port: number; rcc_poll: number; config_dir: string; nas_dir: string }
 type Loaded = {
   values: Values
   defaults: Values
@@ -120,6 +121,7 @@ export function Settings() {
           </div>
           {field("acq_root", "Acquisition folder", `logs in log/, data in run/ · experiments listed from ${loaded.experiments_dir}`, true, true)}
           {field("config_dir", "Configuration folder", "configurefiles/ on this machine, read directly (empty: ask the run control and read the DAQ container)", true, true)}
+          {field("nas_dir", "NAS folder", "runs may be written here instead of run/, one folder per storage in it; the same path on this machine and in the DAQ container. Empty: no such choice", true)}
         </div>
       </Panel>
 
@@ -130,6 +132,8 @@ export function Settings() {
           {field("rcc_poll", "Ask every (s)", "1 to 60")}
         </div>
       </Panel>
+
+      <GoogleDoc />
 
       <Panel title="Commands and changes · newest first">
         <Events

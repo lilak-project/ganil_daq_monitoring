@@ -12,6 +12,8 @@ type Row = {
   value: string | null
   unit?: string | null
   range?: string | null
+  /** Written without a range: the choices a default of it lists. */
+  choices?: string | null
   /** Where the value was found, when not on this object itself: a default (`*`). */
   from: string | null
   /** Backtrack level: 0 = the object's own; more = inherited (cconfiged's BL column, blue). */
@@ -266,10 +268,12 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
       return next
     })
 
-  const bad = [...edits.values()].filter((e) => e.op !== "unset" && !inRange(e.value, parseRange(e.range)))
+  /** Emptied (about to be typed anew) is not a value: written so, the element would stop being one. */
+  const good = (e: Edit) => e.op === "unset" || (e.value.trim() !== "" && inRange(e.value, parseRange(e.range)))
+  const bad = [...edits.values()].filter((e) => !good(e))
   /** Saved by itself: the values changed and in range, once typing has paused. */
   const save = async () => {
-    const going = [...edits.entries()].filter(([, e]) => e.op === "unset" || inRange(e.value, parseRange(e.range)))
+    const going = [...edits.entries()].filter(([, e]) => good(e))
     if (!going.length) return
     setSaving(true)
     try {
@@ -414,7 +418,7 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
             <Command small disabled={!canRedo || !!edits.size || saving} onRun={() => void walk("redo")}>
               ↷ Redo
             </Command>
-            <span className="faint">{saving ? "saving…" : edits.size > bad.length ? "changed · saving shortly" : bad.length ? `${bad.length} out of range · not saved` : "saved as you edit"}</span>
+            <span className="faint">{saving ? "saving…" : edits.size > bad.length ? "changed · saving shortly" : bad.length ? `${bad.length} empty or out of range · not saved` : "saved as you edit"}</span>
           </>
         ) : null}
       </div>
@@ -435,7 +439,7 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
       </div>
       {said || bad.length ? (
         <NoticeLine tone={bad.length || (said && !said.ok) ? "warn" : null}>
-          {bad.length ? `${bad.length} value(s) outside their range: ${bad.map((e) => pathOf(e.keys)).join(", ")}` : said!.text}
+          {bad.length ? `${bad.length} value(s) empty or outside their range, not saved: ${bad.map((e) => pathOf(e.keys)).join(", ")}` : said!.text}
         </NoticeLine>
       ) : null}
 
@@ -628,10 +632,11 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
             const edit = edits.get(path)
             const value = edit ? edit.value : r.value ?? ""
             const range = parseRange(r.range)
-            const choices = range && range.kind === "enum" ? range.raw : r.type === "bool" || /^(true|false)$/i.test(r.value ?? "") ? ["true", "false"] : null
+            const listed = range ?? parseRange(r.choices)
+            const choices = listed && listed.kind === "enum" ? listed.raw : r.type === "bool" || /^(true|false)$/i.test(r.value ?? "") ? ["true", "false"] : null
             const canEdit = control && (r.editable || r.bl > 0)
             const op: Edit["op"] = r.bl > 0 ? "override" : "set"
-            const valid = edit ? edit.op === "unset" || inRange(edit.value, range) : r.valid
+            const valid = edit ? good(edit) : r.valid
             const change = (v: string) => setEdit(path, { keys, value: v, original: r.value ?? "", range: r.range ?? null, op })
             const title = [r.from ? `inherited from ${r.from}` : "", r.include ? `include ${r.include}` : ""].filter(Boolean).join("\n")
             return (
@@ -692,7 +697,7 @@ export function XcfgTree({ step, name, control }: { step: string; name: string; 
                 </span>
                 <span className="gn-xc-dim">{r.unit ?? ""}</span>
                 <span className="gn-xc-dim gn-xc-cell" onClick={(e) => clickOpen(path, e.currentTarget, false)}>
-                  {r.range ?? ""}
+                  {r.range ?? r.choices ?? ""}
                 </span>
                 {/* The file's comment for it (the lines just before it), whole when the row is opened. */}
                 <span className="gn-xc-dim gn-xc-cell gn-xc-comment" onClick={(e) => clickOpen(path, e.currentTarget, false)}>

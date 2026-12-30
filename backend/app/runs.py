@@ -16,7 +16,7 @@ data -- counting them would double every merged run.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -58,6 +58,8 @@ class DataFile:
     #: A product made from the raw files afterwards (`run_0231_merged.dat`),
     #: not something the DAQ wrote. It names its run but carries no start time.
     derived: bool = False
+    #: On the NAS only (nas.py), not in this machine's run directory.
+    on_nas: bool = False
 
     def as_dict(self) -> dict:
         data = asdict(self)
@@ -121,6 +123,13 @@ def scan_data_files(run_dir: Path) -> list[DataFile]:
         ))
     files.sort(key=lambda f: (f.started, f.path, f.part))
     return files
+
+
+def with_nas(local: list[DataFile], nas: list[DataFile]) -> list[DataFile]:
+    """This machine's files and the NAS's, one of each: a run copied to the NAS is there under the same path."""
+    have = {f.path for f in local}
+    more = [replace(f, on_nas=True) for f in nas if f.path not in have]
+    return sorted(local + more, key=lambda f: (f.started, f.path, f.part)) if more else local
 
 
 @dataclass

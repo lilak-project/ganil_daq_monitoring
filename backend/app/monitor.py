@@ -31,9 +31,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import config, rcc
+from . import config, nas, rcc
 from .rcclog import GuiEvent, iter_tail, parse_gui, parse_rcc
-from .runs import Attempt, DataFile, build_attempts, scan_data_files
+from .runs import Attempt, DataFile, build_attempts, scan_data_files, with_nas
 
 log = logging.getLogger("ganil.monitor")
 
@@ -133,7 +133,7 @@ class Monitor:
     def refresh(self) -> None:
         with self._lock:
             self._read_logs()
-            self._files = scan_data_files(config.RUN_DIR)
+            self._files = with_nas(scan_data_files(config.RUN_DIR), nas.files())
             self._attempts = build_attempts(self._all_events(), self._files, self._storage)
             self._attach_page_notes()
             self._mark_orphans()

@@ -30,7 +30,7 @@ from http.client import HTTPConnection, HTTPException
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
-from . import config
+from . import config, nas
 
 log = logging.getLogger("ganil.rcc")
 
@@ -153,9 +153,45 @@ def _plain_gates(now: dict) -> dict:
             return "the run control reports an error: Breakup"
         if verb == "start" and code != READY:
             return f"not READY ({st['name']})"
+        if verb == "start" and now.get("storage") != "off":
+            if now.get("storage_place") == "mixed":
+                return "the storages write to different places: pick the disk or the NAS"
+            if now.get("storage_place") == "nas" and not (now.get("nas") or {}).get("ok"):
+                return f"{(now.get('nas') or {}).get('error')}: write to the local disk instead"
         return None
 
     return {v: why(v) for v in verbs}
+
+
+def place_blocked(now: dict) -> dict | None:
+    """Why the storages cannot be moved to the local disk / the NAS now (None: they can). None: no NAS is set.
+    Only while NARVAL is broken up."""
+    from . import mch
+    if not now.get("nas"):
+        return None
+    st = now.get("state") or {}
+    if not now.get("reachable"):
+        why = now.get("error") or "the run control does not answer"
+    elif mch.busy():
+        why = "a CoBo is being switched at the MCH: wait for it"
+    elif st["transition"]:
+        why = "the run control is in a transition"
+    elif st["code"] in (RUNNING, PAUSED):
+        why = f"run {now.get('run_number')} is going: Stop it first"
+    elif st["error"] or st["code"] not in (OFFLINE, IDLE, READY):
+        why = "the run control reports an error: Breakup"
+    elif now.get("storage_place") is None:
+        why = "the run control does not say where the storages write"
+    elif any(e["type"] == "storage" and e["state"]["code"] not in (OFFLINE, IDLE) for e in now.get("equipment") or []):
+        # A storage actor takes its path once, at NARVAL's Init ("path1"). Told a new one later it
+        # answers with it and goes on writing to the old folder (run 512, 2026-12-29).
+        why = "the storages keep the folder NARVAL was initialized with: NARVAL breakup first, then NARVAL init"
+    else:
+        why = None
+    out = {to: why or ("the storages write there already" if now.get("storage_place") == to else None) for to in ("local", "nas")}
+    if not out["nas"] and not now["nas"]["ok"]:
+        out["nas"] = now["nas"]["error"]           # the way back to the disk never waits for the NAS
+    return out
 
 
 def call(op: str, timeout: float | None = None, **args: object) -> dict[str, str]:
@@ -243,6 +279,8 @@ class Watch:
                 if kind == "storage":
                     # The GUI writes the file name X for a storage that is off.
                     item["storage_on"] = call("rccReadStorageFileName", name=name)["value"] != "X"
+                    if config.NAS_DIR:
+                        item["path"] = call("rccGetStoragePath", name=name)["value"]
                     storages.append(item)
                 equipment.append(item)
             run = None
@@ -263,10 +301,13 @@ class Watch:
                 "run_number": run,
                 "storage": None if not storages else ("on" if ons == {True} else "off" if ons == {False} else "mixed"),
                 "equipment": equipment,
+                "storage_place": nas.place([s.get("path") for s in storages]) if config.NAS_DIR else None,
             }
         except (RCCError, KeyError, ValueError) as err:
             snap = {"reachable": False, "error": str(err), "at": time.time()}
+        snap["nas"] = nas.view()
         snap["blocked"] = gates(snap)
+        snap["place_blocked"] = place_blocked(snap)
         snap["cobo_blocked"] = cobo_blocked(snap)
         with self._lock:
             before = self._last
@@ -326,6 +367,64 @@ class Watch:
             from . import timed
             timed.stopped_by_hand()
         return result
+
+    def move(self, to: str, who: str) -> dict:
+        """Every storage actor writes to the local disk or to the NAS from NARVAL's next Init on: all of them, or
+        none (one that refuses puts the others back). In the run control's memory only: a configuration
+        loaded again brings its own paths back."""
+        if to not in ("local", "nas"):
+            raise ValueError(f"not a place: {to}")
+        with self._command_lock:
+            now = self.read()
+            blocked = "no NAS folder is set" if not now["place_blocked"] else now["place_blocked"][to]
+            ok, reply = False, blocked or ""
+            if not blocked:
+                try:
+                    reply, ok = self._move(to, now), True
+                except (RCCError, nas.NasError, OSError) as err:
+                    reply = str(err)
+            record(who, f"write-to-{to}", ok, ("refused: " if blocked else "") + reply)
+            return {"ok": ok, "blocked": bool(blocked), "reply": reply, "rcc": self.read()}
+
+    @staticmethod
+    def _move(to: str, now: dict) -> str:
+        storages = {e["name"]: e for e in now["equipment"] if e["type"] == "storage"}
+        was = {n: e["path"] for n, e in storages.items()}
+        if to == "nas":
+            nas.remember({n: p for n, p in was.items() if not nas.on_nas(p)})
+            want = {n: p if nas.on_nas(p) else nas.there(p) for n, p in was.items()}
+            if len(set(want.values())) != len(want):
+                raise nas.NasError("two storages would write to one NAS folder")
+            nas.try_write(sorted(want.values()))
+        else:
+            own = nas.remembered()
+            want = {n: own.get(n, "") if nas.on_nas(p) else p for n, p in was.items()}
+            lost = [n for n, p in want.items() if not p]
+            if lost:
+                raise nas.NasError(f"the local folder of {', '.join(lost)} is not known: load the configuration again")
+
+        def put(name: str, path: str) -> None:
+            # The run control's own copy, given to the actor at NARVAL's Init.
+            call("rccSetStoragePath", timeout=config.RCC_COMMAND_TIMEOUT, name=name, val=path)
+            said = call("rccGetStoragePath", name=name)["value"]
+            if nas.norm(said) != nas.norm(path):
+                raise RCCError(f"{name} still says {said}")
+
+        tried: list[str] = []
+        try:
+            for name, path in want.items():
+                if path != was[name]:
+                    tried.append(name)
+                    put(name, path)
+        except RCCError as err:
+            left = []
+            for name in tried:
+                try:
+                    put(name, was[name])
+                except RCCError:
+                    left.append(name)
+            raise RCCError(f"{err}; " + (f"NOT put back: {', '.join(left)}" if left else "every storage put back as it was")) from err
+        return f"after NARVAL init, runs are written to {config.NAS_DIR if to == 'nas' else 'the local disk'}"
 
     @staticmethod
     def _send(verb: str, now: dict) -> str:
@@ -773,6 +872,9 @@ def ecc_save(step: str, name: str, sha: str, edits: list[dict], who: str) -> dic
         label = ".".join(f"{n}[{i}]" if i else n for n, i in keys)
         if hit is None:
             raise ValueError(f"{label}: not in the file")
+        # `<x></x>` is read as an object, not a value: it would vanish from the values.
+        if op != "unset" and not value and "type" not in hit[0].attrs:
+            raise ValueError(f"{label}: an empty value")
         if op in ("override", "unset"):
             node = hit[0]
             if op == "override" and not xcfg.in_range(value, xcfg.parse_range(node.attrs.get("range"))):

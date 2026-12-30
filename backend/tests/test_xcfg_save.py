@@ -51,6 +51,9 @@ def test_save():
         ([{"keys": star + [["readoutDepth", ""]], "value": "600"}], "outside"),         # out of range
         ([{"keys": star + [["Gain", ""]], "value": "1pC"}], "outside"),                  # not in the enum
         ([{"keys": [["Node", "CoBo"], ["Instance", "3"], ["readoutDepth", ""]], "value": "1"}], "override it first"),
+        # emptied: `<x></x>` would be read as an object, and the value be gone
+        ([{"keys": [["Node", "CoBo"], ["Instance", "3"], ["isActive", ""]], "value": " "}], "an empty value"),
+        ([{"keys": [["Node", "CoBo"], ["Instance", "3"], ["Gain", ""]], "value": "", "op": "override"}], "an empty value"),
     ):
         try:
             rcc.ecc_save("configure", "T", sha(), edits, "t")
