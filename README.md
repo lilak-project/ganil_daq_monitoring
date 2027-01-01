@@ -242,6 +242,7 @@ Every setting is an environment variable, and nothing is required.
 | `RCC_HOST` / `RCC_PORT` | where the run control answers SOAP (default `127.0.0.1` / `6911`) |
 | `RCC_POLL` | seconds between questions to the run control (default 3) |
 | `GANIL_EXPERIMENTS_DIR` | where Settings looks for experiments (default two levels above `GANIL_ACQ_ROOT`) |
+| `GANIL_SCOPE_URL` | the oscilloscope's web page, shown as the Oscilloscope tab; the browser must reach it itself (default none: no tab) |
 
 These are first values: Control → Settings overrides the experiment and the
 run control's address without a restart (`data/settings.json`).

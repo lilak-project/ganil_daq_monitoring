@@ -101,16 +101,18 @@ class MchNoSession(MchError):
     pass
 
 
-def _get(**params: str) -> str:
+def _get(*, tries: int = TRIES, **params: str) -> str:
     """One GET of the MCH's cgi; the answer as text (tags out). Asked again when the MCH had no session."""
-    for n in range(TRIES):
+    for n in range(tries):
         if n:
             time.sleep(min(STEP, 1))
         with _line:
             text = _get_once(**params)
         if NO_SESSION not in text:
             return text
-    raise MchNoSession(f"the MCH at {MCH_URL} could not open its session in {TRIES} tries ({NO_SESSION})")
+    if tries == 1:
+        raise MchNoSession(f"MCH session unavailable ({NO_SESSION}). Next check in {REST:g} s.")
+    raise MchNoSession(f"the MCH at {MCH_URL} could not open its session in {tries} tries ({NO_SESSION})")
 
 
 def _get_once(**params: str) -> str:
@@ -124,22 +126,22 @@ def _get_once(**params: str) -> str:
     return html.unescape(re.sub(r"<[^>]*>", "", body))
 
 
-def _state(addr: str, fru: int) -> tuple[str, str, str | None]:
+def _state(addr: str, fru: int, *, tries: int = TRIES) -> tuple[str, str, str | None]:
     try:
-        text = _get(command="get_fru_state", param_a=addr, param_f=str(fru))
+        text = _get(tries=tries, command="get_fru_state", param_a=addr, param_f=str(fru))
     except MchNoSession:
         return "?", NO_SESSION, None        # unknown, not a failure: a wait asks again
     m, e = STATE.search(text), ENTITY.search(text)
     return (m.group(1), m.group(2), e.group(1).lower() if e else None) if m else ("?", text.strip()[-120:], None)
 
 
-def boards(fresh: bool = False) -> list[dict]:
+def boards(fresh: bool = False, *, tries: int = TRIES) -> list[dict]:
     """The CoBo boards the MCH lists: slot, IPMB address, FRU, name."""
     global _found
-    if not fresh and time.time() - _found[0] < 300:
+    if not fresh and _found[1] and time.time() - _found[0] < 300:
         return _found[1]
     found = []
-    for line in _get(command="list_sdr").splitlines():
+    for line in _get(tries=tries, command="list_sdr").splitlines():
         m = LOCATOR.match(line)
         if not m or m.group(3).strip() != BOARD_NAME:
             continue
@@ -156,10 +158,12 @@ def boards(fresh: bool = False) -> list[dict]:
 
 def _read() -> dict:
     try:
-        found = boards()
+        found = boards(tries=1)
+        if not found:
+            raise MchError(f"MCH lists no {BOARD_NAME} boards. Next check in {REST:g} s.")
         states = []
         for b in found:                             # one at a time (_line), a second a board
-            states.append(_state(b["addr"], b["fru"]))
+            states.append(_state(b["addr"], b["fru"], tries=1))
             if states[-1][1] == NO_SESSION:         # it has none for the others either: leave it alone
                 raise MchError(f"the MCH at {MCH_URL} answers, but not about its boards ({NO_SESSION}); asked again in {REST:.0f} s")
         out = [{**b, "state": code, "state_text": word, "checked": instance == b["instance"]}
@@ -172,26 +176,37 @@ def _read() -> dict:
 _last: dict | None = None
 _asked = 0.0
 _reader: threading.Thread | None = None
+_view_lock = threading.Lock()
 
 
 def _keep_reading() -> None:
     """Re-read the MCH while someone is looking (asked in the last minute), then stop."""
     global _last, _reader
-    while time.time() - _asked < 60:
-        last = _last                # none after a command: the next view reads
-        if last and not busy() and time.time() - last["at"] >= (REST if last["error"] else REFRESH):
-            _last = _read()
+    while True:
+        with _view_lock:
+            if time.time() - _asked >= 60:
+                _reader = None
+                return
+            last = _last
+            if last and not busy() and time.time() - last["at"] >= (REST if last["error"] else REFRESH):
+                _last = _read()
         time.sleep(min(1, REFRESH))
-    _reader = None
 
 
 def _forget() -> None:
     """After a command the last reading is stale: the next view reads the MCH again."""
     global _last
-    _last = None
+    with _view_lock:
+        _last = None
 
 
 def view() -> dict:
+    # Concurrent tabs share a single initial read and background worker.
+    with _view_lock:
+        return _view()
+
+
+def _view() -> dict:
     """Every CoBo with its state, as the page draws it. The MCH takes seconds to
     answer, so this is the last reading (kept fresh in the background while the
     tab is open); only the first call of a while waits for one."""

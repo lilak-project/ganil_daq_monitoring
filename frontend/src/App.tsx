@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Brand, Choice, Tabs, Hold, NoticeLine, Panel, Readout, Screen, Spacer, StateDot, Tag, ThemeSwitch } from "@neon"
 import { RunControl, type Rcc } from "./RunControl"
-import { coboBlocked, Cobos, MinicomAll } from "./Cobos"
+import { coboBlocked, Cobos, MinicomScreen } from "./Cobos"
 import { Settings } from "./Settings"
 import { History } from "./History"
 import { DaqLogs } from "./DaqLogs"
@@ -101,6 +101,8 @@ export default function App() {
   // One service, two modes (as minicom): who may control is the server's call
   // (/api/me, enforced on every POST); anyone who may can step down to Monitor.
   const [mayControl, setMayControl] = useState(false)
+  // The oscilloscope's page (GANIL_SCOPE_URL); none set: no tab.
+  const [scopeUrl, setScopeUrl] = useState("")
   const [chosen, setChosen] = useState<Mode>(() => {
     try {
       return window.localStorage.getItem(MODE_KEY) === "monitor" ? "monitor" : "control"
@@ -110,7 +112,7 @@ export default function App() {
   })
   const control = mayControl && chosen === "control"
   // The tab is in the address (#configure …), so a reload stays on it.
-  const TABS = ["run", "configure", "rcc", "ecc", "cobo", "history", "settings"]
+  const TABS = ["run", "configure", "rcc", "ecc", "cobo", "scope", "history", "settings"]
   // and in this browser's storage too: the portal reloads the frame without the address's #.
   const [tab, setTabState] = useState(() => {
     let h = window.location.hash.slice(1)
@@ -140,7 +142,10 @@ export default function App() {
     const ask = () =>
       fetch("api/me")
         .then((r) => (r.ok ? r.json() : null))
-        .then((me) => setMayControl(!!me?.control))
+        .then((me) => {
+          setMayControl(!!me?.control)
+          if (me) setScopeUrl(me.scope_url ?? "")
+        })
         .catch(() => undefined)
     void ask()
     const timer = setInterval(ask, 30000)
@@ -226,10 +231,11 @@ export default function App() {
               { value: "rcc", label: "RCC config" },
               { value: "ecc", label: "ECC config" },
               { value: "cobo", label: "CoBo" },
+              ...(scopeUrl ? [{ value: "scope", label: "Oscilloscope" }] : []),
               { value: "history", label: "History", state: attempts.length ? `${attempts.length} runs` : undefined },
               ...(control ? [{ value: "settings", label: "Settings" }] : []),
             ]}
-            value={showSettings || showHistory || showConfig || showConfigure || tab === "cobo" ? tab : "run"}
+            value={(tab === "settings" && !control) || (tab === "scope" && !scopeUrl) ? "run" : tab}
             onChange={setTab}
           />
           {/* The experiment in use, as a fact (a tag, not a tab): its whole path is in the tooltip and in Settings. */}
@@ -259,7 +265,7 @@ export default function App() {
         </>
       }
     >
-      {tab === "cobo" ? <><Cobos control={control} blocked={coboBlocked(status?.rcc)} /><MinicomAll /></> : showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
+      {tab === "scope" && scopeUrl ? <Oscilloscope url={scopeUrl} control={control} /> : tab === "cobo" ? <><Cobos control={control} blocked={coboBlocked(status?.rcc)} /><MinicomScreen /></> : showSettings ? <Settings /> : showConfigure ? <Configure name={status?.rcc?.ecc_config?.configure ?? null} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : showHistory ? <History attempts={attempts} orphans={orphans} runDir={runDir} /> : showConfig ? <Configuration key={tab} part={tab === "rcc" ? "rcc" : "ecc"} path={status?.rcc?.config_file ?? null} eccConfig={status?.rcc?.ecc_config ?? null} eccChoices={status?.rcc?.ecc_choices ?? []} control={control} inUseChanged={!!status?.rcc?.in_use_changed} /> : <div className={`gn-run${logsBig ? " gn-logsbig" : ""}`}>
         {/* One screen: the run now and the run control side by side, the
             runs below them taking whatever height is left. */}
         <div className="gn-top" ref={topRef} style={topH ? { height: topH, flex: "none" } : undefined}>
@@ -351,5 +357,22 @@ export default function App() {
 
       </div>}
     </Screen>
+  )
+}
+
+function Oscilloscope({ url, control }: { url: string; control: boolean }) {
+  const [session, setSession] = useState(0)
+  return (
+    <section className="gn-scope" aria-label="오실로스코프">
+      <div className="gn-tags">
+        <strong>eScope</strong>
+        <span className="faint">{control ? "장비 제어 가능" : "보기 전용"} · 장비 네트워크 연결 필요</span>
+        <Spacer />
+        <button type="button" className="neon-theme" onClick={() => setSession((n) => n + 1)}>다시 연결</button>
+        <a href={url} target="_blank" rel="noreferrer">새 탭에서 열기 ↗</a>
+      </div>
+      <iframe key={session} title="오실로스코프 eScope" src={url} referrerPolicy="no-referrer"
+        inert={!control} tabIndex={control ? 0 : -1} />
+    </section>
   )
 }

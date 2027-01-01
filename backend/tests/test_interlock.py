@@ -49,17 +49,21 @@ def test_states():
     assert allowed(snap(R, I)) == ["ecc-init", "storage-off"]
     assert allowed(snap(R, O, storage=(True, False))) == ["ecc-init", "storage-off", "storage-on"]
     # 1: initialized -- Breakup, not Init; Start when READY; the storage key that changes something
-    assert allowed(snap(R, R)) == sorted(["breakup", "ecc-breakup", "narval-breakup", "storage-off", "start"])
-    assert allowed(snap(R, R, storage=(False, False))) == sorted(["breakup", "ecc-breakup", "narval-breakup", "storage-on", "start"])
+    assert allowed(snap(R, R)) == sorted(["breakup", "ecc-breakup", "ecc-reboot", "narval-breakup", "storage-off", "start"])
+    assert allowed(snap(R, R, storage=(False, False))) == sorted(["breakup", "ecc-breakup", "ecc-reboot", "narval-breakup", "storage-on", "start"])
     # 5: a run going -- Stop only
     assert allowed(snap(RUN, RUN)) == ["stop"]
     assert allowed(snap(P, P)) == ["stop"]
     # an error: the way out only; a transition: nothing; unreachable: nothing
-    assert allowed(snap(E, R)) == ["breakup", "ecc-breakup", "narval-breakup", "storage-off"]
-    assert allowed(snap(R, R, error=3)) == ["breakup", "ecc-breakup", "narval-breakup", "storage-off"]
+    assert allowed(snap(E, R)) == ["breakup", "ecc-breakup", "ecc-reboot", "narval-breakup", "storage-off"]
+    assert allowed(snap(R, R, error=3)) == ["breakup", "ecc-breakup", "ecc-reboot", "narval-breakup", "storage-off"]
     assert allowed(snap(R, R, transition=1)) == []                   # Init, Breakup, Stop under way: storage too
     assert "storage-on" not in allowed(snap(RUN, RUN, storage=(False, False)))
     assert allowed({"reachable": False, "error": "no answer"}) == []
+    for state in range(8):
+        for ecc in range(8):
+            gates = rcc.gates(snap(state, ecc))
+            assert gates["ecc-reboot"] == gates["ecc-breakup"]
     # every refusal says why
     assert all(isinstance(why, str) and why for v, why in rcc.gates(snap(RUN, RUN)).items() if v != "stop")
 

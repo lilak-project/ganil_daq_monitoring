@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from "react"
+import { ZoomIn, ZoomOut } from "lucide-react"
 import { Choice, Panel } from "@neon"
 
 type Entry = {
@@ -14,7 +15,21 @@ type Entry = {
 }
 type Log = { key: string; label: string; files: { path: string; exists: boolean; size?: number }[]; entries: Entry[] }
 
+const ZOOM_KEY = "ganil-main-log-zoom"
+const DEFAULT_ZOOM = 110
+const MIN_ZOOM = 80
+const MAX_ZOOM = 180
+
+function savedZoom() {
+  try {
+    const value = Number(localStorage.getItem(ZOOM_KEY))
+    if (value >= MIN_ZOOM && value <= MAX_ZOOM && value % 10 === 0) return value
+  } catch { /* Storage may be blocked. */ }
+  return DEFAULT_ZOOM
+}
+
 const TABS = [
+  { value: "main", label: "Main" },
   { value: "status", label: "Status log" },
   { value: "rcc", label: "RC server" },
   { value: "gui", label: "RC GUI" },
@@ -40,19 +55,66 @@ const levelTone = (level: string) =>
  * (further lines, the exception, where it came from).
  */
 export function DaqLogs({ big, onBig }: { big: boolean; onBig: () => void }) {
-  const [tab, setTab] = useState("status")
+  const [tab, setTab] = useState("main")
+  const [find, setFind] = useState("")
+  const [zoom, setZoom] = useState(savedZoom)
+  const changeZoom = (value: number) => {
+    setZoom(value)
+    try { localStorage.setItem(ZOOM_KEY, String(value)) } catch { /* Keep this session's setting. */ }
+  }
+  const main = tab === "main"
+  const sources = main ? ["status", "ecc"] : [tab]
+
+  return (
+    <Panel
+      fill
+      title={
+        <span className="gn-tags">
+          <Choice small options={TABS} value={tab} onChange={setTab} />
+        </span>
+      }
+      actions={
+        <span className="gn-tags">
+          {main && (
+            <span className="gn-logzoom" role="group" aria-label="Main log text size">
+              <button type="button" className="neon-theme" title="Zoom out" aria-label="Zoom out" disabled={zoom <= MIN_ZOOM} onClick={() => changeZoom(zoom - 10)}>
+                <ZoomOut size={16} />
+              </button>
+              <button type="button" className="neon-theme tabular" title="Reset text size to 100%" onClick={() => changeZoom(100)}>{zoom}%</button>
+              <button type="button" className="neon-theme" title="Zoom in" aria-label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => changeZoom(zoom + 10)}>
+                <ZoomIn size={16} />
+              </button>
+            </span>
+          )}
+          <input className="neon-input gn-logfind" placeholder="find" value={find} onChange={(e) => setFind(e.currentTarget.value)} />
+          <button type="button" className="neon-theme" title={big ? "Show the panels above in full" : "Give the logs most of the screen; the panels above keep their keys"} onClick={onBig}>
+            {big ? "Smaller ▾" : "Larger ▴"}
+          </button>
+        </span>
+      }
+    >
+      <div className={main ? "gn-logpanes split" : "gn-logpanes"}
+        style={main ? { fontSize: `calc(var(--neon-fs-small) * ${zoom / 100})` } : undefined}>
+        {sources.map((source) => (
+          <LogPane key={source} tab={source} find={find} split={main} />
+        ))}
+      </div>
+    </Panel>
+  )
+}
+
+function LogPane({ tab, find, split }: { tab: string; find: string; split: boolean }) {
+  const label = TABS.find((t) => t.value === tab)?.label
   const [log, setLog] = useState<Log | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [openIds, setOpenIds] = useState<Set<string>>(new Set())
-  const [find, setFind] = useState("")
 
   useEffect(() => {
     let alive = true
-    setLog(null)
-    setOpenIds(new Set())
+    const controller = new AbortController()
     const load = async () => {
       try {
-        const answer = await fetch(`api/logs/${tab}?limit=500`)
+        const answer = await fetch(`api/logs/${tab}?limit=500`, { signal: controller.signal })
         const data = await answer.json()
         if (!alive) return
         if (answer.ok) {
@@ -69,6 +131,7 @@ export function DaqLogs({ big, onBig }: { big: boolean; onBig: () => void }) {
     void load()
     return () => {
       alive = false
+      controller.abort()
       window.clearTimeout(id)
     }
   }, [tab])
@@ -95,23 +158,9 @@ export function DaqLogs({ big, onBig }: { big: boolean; onBig: () => void }) {
   }
 
   return (
-    <Panel
-      fill
-      title={
-        <span className="gn-tags">
-          <Choice small options={TABS} value={tab} onChange={setTab} />
-        </span>
-      }
-      actions={
-        <span className="gn-tags">
-          <input className="neon-input gn-logfind" placeholder="find" value={find} onChange={(e) => setFind(e.currentTarget.value)} />
-          <button type="button" className="neon-theme" title={big ? "Show the panels above in full" : "Give the logs most of the screen; the panels above keep their keys"} onClick={onBig}>
-            {big ? "Smaller ▾" : "Larger ▴"}
-          </button>
-        </span>
-      }
-    >
+    <section className="gn-logpane" aria-label={label}>
       <div className="gn-logfiles faint" title={(log?.files ?? []).map((f) => f.path).join("\n")}>
+        {split && <strong>{label}</strong>}
         {error ? <span className="tone-text-alarm">{error}</span> : log ? log.files.map((f) => f.path).join(" · ") : "reading…"}
         {missing.length ? <span className="tone-text-warn"> · not found: {missing.map((f) => f.path.split("/").pop()).join(", ")}</span> : null}
       </div>
@@ -153,6 +202,6 @@ export function DaqLogs({ big, onBig }: { big: boolean; onBig: () => void }) {
         </table>
         {log && !rows.length ? <div className="faint">{q ? "nothing matches" : "no entries"}</div> : null}
       </div>
-    </Panel>
+    </section>
   )
 }

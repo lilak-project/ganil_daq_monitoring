@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 from pathlib import Path
 
 os.environ["GANIL_DATA_DIR"] = tempfile.mkdtemp()
@@ -41,6 +42,24 @@ def test_gate_and_commands():
         assert watch.read()["state"]["name"] == "READY"
         assert [e["command"] for e in rcc.audit()][:2] == ["stop", "storage-on"]
         assert not watch.command("ecc-init", "t")["ok"]          # the ECC is READY already
+        def waiting(seconds):
+            assert seconds == 10 and fake_rcc.STATE["ecc"] == 1
+            assert watch.last()["ecc_reboot"] == "Init in 10s"
+            assert watch.command("ecc-reboot", "other")["blocked"]
+            assert watch.command("start", "other")["blocked"]
+            return False
+
+        with patch.object(watch._stop, "wait", side_effect=waiting) as wait:
+            result = watch.command("ecc-reboot", "t")
+            assert result["ok"] and fake_rcc.STATE["ecc"] == 2, result
+            wait.assert_called_once_with(10)
+        with patch.object(watch._stop, "wait", return_value=True):
+            assert not watch.command("ecc-reboot", "t")["ok"]
+            assert fake_rcc.STATE["ecc"] == 1
+        assert watch.command("ecc-init", "t")["ok"]
+        with patch.object(watch, "_send", side_effect=rcc.RCCError("breakup failed")) as send:
+            assert not watch.command("ecc-reboot", "t")["ok"]
+            assert send.call_count == 1 and send.call_args.args[0] == "ecc-breakup"
         assert watch.command("ecc-breakup", "t")["ok"]
         assert watch.command("ecc-init", "t")["ok"]
         assert watch.command("breakup", "t")["ok"]

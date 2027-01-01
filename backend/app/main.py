@@ -26,7 +26,7 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from . import access, changes, elog, gdoc, logs, mch, nas, rcc, runlink, settings, timed
-from .config import BROADCAST_INTERVAL, DEFAULT_RUN_LIMIT, STATIC_DIR
+from .config import BROADCAST_INTERVAL, DEFAULT_RUN_LIMIT, SCOPE_URL, STATIC_DIR
 from .monitor import monitor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -193,8 +193,8 @@ async def status() -> dict:
 
 @app.get("/api/me", tags=["meta"])
 async def me(request: Request) -> dict:
-    """Who is looking, and whether they may control (the page's mode switch)."""
-    return await run_in_threadpool(access.who, request)
+    """Who is looking, whether they may control (the page's mode switch), and the oscilloscope's page if one is set."""
+    return {**await run_in_threadpool(access.who, request), "scope_url": SCOPE_URL}
 
 
 @app.post("/api/rcc/{verb}", tags=["control"], summary="init | start | stop | storage-on | storage-off")
@@ -619,8 +619,10 @@ async def status_socket(socket: WebSocket) -> None:
     await socket.accept()
     try:
         while True:
-            await socket.send_json(status_payload())
-            await asyncio.sleep(BROADCAST_INTERVAL)
+            payload = status_payload()
+            await socket.send_json(payload)
+            # Keep the ECC countdown visible between normal two-second updates.
+            await asyncio.sleep(min(BROADCAST_INTERVAL, 0.5) if payload["rcc"].get("ecc_reboot") else BROADCAST_INTERVAL)
     except (WebSocketDisconnect, RuntimeError):
         return
     except Exception:

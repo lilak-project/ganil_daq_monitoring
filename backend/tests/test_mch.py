@@ -116,6 +116,14 @@ def refused(fn, *a, why):
 
 
 def test_mch():
+    global SDR
+    full = SDR
+    try:
+        SDR = "UTCA SHELF"
+        assert "lists no CM044" in mch._read()["error"]
+    finally:
+        SDR = full
+    # An empty inventory during startup must not hide newly discovered boards for five minutes.
     v = mch.view()
     assert [(b["slot"], b["fru"], b["name"], b["state"], b["checked"]) for b in v["boards"]] == [
         (2, 6, "AMC02", "M1", True), (4, 8, "CoBo[0]", "M4", True), (7, 11, "AMC07", "M4", True)], v
@@ -173,9 +181,17 @@ def test_mch():
     n = LOSE["n"]                                                    # a failed reading asks about one board, then rests
     mch.REFRESH, mch.REST = 0.1, 1.5
     mch._forget()
-    assert "not about its boards" in mch.view()["error"] and LOSE["n"] - n == mch.TRIES, LOSE["n"] - n
+    assert "not about its boards" in mch.view()["error"] and LOSE["n"] - n == 1, LOSE["n"] - n
     time.sleep(1)
-    assert mch.view()["error"] and LOSE["n"] - n == mch.TRIES
+    assert mch.view()["error"] and LOSE["n"] - n == 1
+    # A cold list_sdr failure is also one request, even with concurrent tabs.
+    from concurrent.futures import ThreadPoolExecutor
+    mch._found = (0.0, [])
+    mch._forget()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: mch.view(), range(4)))
+    assert all("session unavailable" in v["error"] for v in results)
+    assert LOSE["n"] - n == 2
     LOSE.update(every=0)
     time.sleep(1.8)
     assert len(mch.view()["boards"]) == 3 and not mch.view()["error"]    # and comes back by itself

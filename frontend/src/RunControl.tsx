@@ -5,6 +5,7 @@ import { humanSize } from "./lib"
 /* What /api/status carries under `rcc`: the run control's state, asked over SOAP. */
 export type RccState = { code: number; name: string; transition: number; error: number }
 export type Rcc = {
+  ecc_reboot?: string
   reachable: boolean
   error: string | null
   at: number | null
@@ -249,10 +250,12 @@ export function RunControl({
       {/* The state: the whole, and NARVAL and the ECC each inside it -- an Init can leave one
           behind while the whole says IDLE (2026-12-14). */}
       <div className="gn-state">
-        <span className={`gn-state-part${state?.code === RUNNING ? " on" : ""}`}>
-          <span className="neon-fixed-label">STATE</span>
-          <b><Hold reserve={["NOMONITORING", "—"]}>{state ? state.name : "—"}</Hold></b>
-        </span>
+        {state?.code === READY && !state.transition && !state.error ? null : (
+          <span className={`gn-state-part${state?.code === RUNNING ? " on" : ""}`}>
+            <span className="neon-fixed-label">STATE</span>
+            <b><Hold reserve={["NOMONITORING", "—"]}>{state ? state.name : "—"}</Hold></b>
+          </span>
+        )}
         {(["narval", "eccore"] as const).map((type) => {
           const part = rcc?.equipment?.find((e) => e.type === type || (type === "eccore" && e.type === "ecc"))
           const up = !!part && part.state.code >= READY && part.state.code <= 4
@@ -343,6 +346,8 @@ export function RunControl({
           <span className="gn-pair">
             {key("ecc-init", "ECC init")}
             {key("ecc-breakup", "ECC breakup")}
+            {rcc?.ecc_reboot ? <Command small disabled onRun={() => {}}>{rcc.ecc_reboot}</Command>
+              : key("ecc-reboot", "ECC Reboot")}
           </span>
           <span className="gn-pair">
             {key("narval-init", "NARVAL init")}

@@ -58,8 +58,10 @@ ALLOWED = {
     "narval-init": {OFFLINE, IDLE},
     "narval-breakup": {IDLE, READY, ERROR, WARNING},
 }
+ALLOWED["ecc-reboot"] = ALLOWED["ecc-breakup"]
 #: The commands that act on the ECC alone (`ganildaq-init` / `-breakup --equipment ECC`).
 ECC_ONLY = {"ecc-init", "ecc-breakup"}
+ECC_REBOOT_SECONDS = 10
 #: The commands that may be sent while the experiment carries an error.
 IN_ERROR_OK = {"breakup", "ecc-breakup", "narval-breakup"}
 #: The commands that act on NARVAL alone (the GUI's EquipmentInit / Exit of it).
@@ -123,6 +125,9 @@ def _plain_gates(now: dict) -> dict:
     storages = [e for e in now.get("equipment") or [] if e.get("type") == "storage"]
 
     def why(verb: str) -> str | None:
+        # Reboot starts with the same operation. Init is gated separately after the wait.
+        if verb == "ecc-reboot":
+            verb = "ecc-breakup"
         if verb == "stop":
             return "no run is going"
         if verb in ("storage-on", "storage-off"):
@@ -233,6 +238,7 @@ class Watch:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._command_lock = threading.Lock()
+        self._reboot: str | float | None = None
         self._last: dict = {"reachable": False, "error": "not asked yet", "at": None}
         #: Name and type of every equipment. Only changes when a configuration
         #: is loaded, so it is re-read once a minute rather than every poll.
@@ -258,7 +264,14 @@ class Watch:
 
     def last(self) -> dict:
         with self._lock:
-            return self._last
+            phase = self._reboot
+            if phase is None:
+                return self._last
+            if isinstance(phase, float):
+                phase = f"Init in {max(0, int(phase - time.monotonic() + 0.999))}s"
+            why = "ECC Reboot: " + phase
+            return {**self._last, "ecc_reboot": phase, "blocked": dict.fromkeys(ALLOWED, why),
+                    "cobo_blocked": why}
 
     def read(self) -> dict:
         """Everything the page shows, asked now."""
@@ -332,6 +345,35 @@ class Watch:
             log.warning("run control lost: %s (last seen %s)", snap["error"],
                         (before.get("state") or {}).get("name") or "not since this service started")
 
+    def _reboot_ecc(self, before: dict, who: str) -> str:
+        """The caller holds the RCC command lock through both operations."""
+        def check_down(*, initializing: bool) -> dict:
+            now = self.read()
+            reason = gates(now)["ecc-init"] or writes_blocked(now)
+            if reason:
+                raise RCCError(f"ECC Init cancelled: {reason}")
+            if ((initializing and (now["state"]["error"] or now["state"]["code"] != READY))
+                    or _gate_state("ecc-init", now) not in (OFFLINE, IDLE)
+                    or _ecc(now) != _ecc(before)
+                    or any(now.get(k) != before.get(k) for k in ("config_file", "ecc_config", "run_number"))):
+                raise RCCError("ECC Init cancelled: unexpected DAQ state or configuration change")
+            return now
+
+        self._send("ecc-breakup", before)
+        check_down(initializing=False)
+        record(who, "ecc-breakup", True, "ECC Reboot: breakup confirmed")
+        self._reboot = time.monotonic() + ECC_REBOOT_SECONDS
+        if self._stop.wait(ECC_REBOOT_SECONDS):
+            raise RCCError("ECC Init cancelled: service stopping")
+        self._reboot = "Checking"
+        now = check_down(initializing=True)
+        self._reboot = "Init"
+        self._send("ecc-init", now)
+        after = self.read()
+        if not after.get("reachable") or _gate_state("ecc-init", after) != READY or writes_blocked(after):
+            raise RCCError("ECC Init sent, but ECC READY was not confirmed")
+        return f"ECC breakup, {ECC_REBOOT_SECONDS} s wait and ECC init complete"
+
     def command(self, verb: str, who: str, note: str = "") -> dict:
         """Send one command if the state allows it; the answer and what came of it.
 
@@ -342,7 +384,14 @@ class Watch:
         if verb not in ALLOWED:
             raise ValueError(f"not a command: {verb}")
         note = note.strip()[:2000] if verb == "start" else ""
-        with self._command_lock:
+        reboot = verb == "ecc-reboot"
+        if self._reboot is not None or not self._command_lock.acquire(blocking=not reboot):
+            reason = "ECC Reboot in progress" if self._reboot is not None else "Another DAQ command is running"
+            record(who, verb, False, "refused: " + reason)
+            return {"ok": False, "blocked": True, "reply": reason, "rcc": self.last()}
+        try:
+            if reboot:
+                self._reboot = "Breakup"
             now = self.read()
             ok, reply = False, ""
             blocked = gates(now).get(verb)
@@ -356,12 +405,15 @@ class Watch:
                         # moment back: the logs time a start to the second.
                         waiting = next_note()
                         set_next_note(f"{waiting['note']}\n{note}" if waiting else note, who, at=time.time() - 2)
-                    reply = self._send(verb, now)
+                    reply = self._reboot_ecc(now, who) if reboot else self._send(verb, now)
                     ok = True
                 except RCCError as err:
                     reply = str(err)
             record(who, verb, ok, ("refused: " if blocked else "") + reply + (f" · note: {note}" if note else ""))
             result = {"ok": ok, "blocked": bool(blocked), "reply": reply, "rcc": self.read()}
+        finally:
+            self._reboot = None
+            self._command_lock.release()
         if verb == "stop" and ok and who != "timer":
             # Outside the command lock: timed.tick holds its own lock while it sends.
             from . import timed
@@ -689,6 +741,8 @@ def writes_blocked(now: dict | None = None) -> str | None:
     """Why an ECC configuration file must not be written now: the run control (or
     the ECC) is in a transition -- an Init or ECC init reading these very files."""
     now = now or watch.last()
+    if now.get("ecc_reboot"):
+        return "ECC Reboot in progress"
     if not now.get("reachable"):
         return None
     if (now.get("state") or {}).get("transition"):

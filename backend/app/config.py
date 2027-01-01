@@ -119,3 +119,9 @@ CONFIG_DIR = os.environ.get("GANIL_CONFIG_DIR", "")
 #: A NAS folder the runs may be written to instead of ACQ_ROOT/run, the same path on this machine
 #: and in the DAQ's container; one folder per storage in it, as in run/. Empty: no such choice (nas.py).
 NAS_DIR = os.environ.get("GANIL_NAS_DIR", "").rstrip("/")
+
+#: The oscilloscope's own web page (http://<scope>:81/), framed as the Oscilloscope tab; the browser
+#: opens it, so it must reach the scope itself. Empty, or not a web address: no such tab.
+SCOPE_URL = os.environ.get("GANIL_SCOPE_URL", "").strip()
+if not SCOPE_URL.startswith(("http://", "https://")):
+    SCOPE_URL = ""

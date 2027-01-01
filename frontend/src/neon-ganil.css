@@ -24,7 +24,7 @@
 .gn-run .gn-note { height: calc(2 * 1.5em + 12px); padding: 6px 10px; }
 .gn-run .gn-row { gap: 8px 28px; }
 .gn-run .neon-panel.fill { min-height: 200px; }
-.gn-run .neon-panel.fill > :last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.gn-run .neon-panel.fill > .gn-logpanes { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
 .gn-run .gn-runs { flex: 1; min-height: 0; max-height: none; }
 .gn-tight { gap: 6px; }
 .gn-tight .neon-flags { row-gap: 2px; }
@@ -300,7 +300,10 @@
 .gn-lock.locked .gn-lock-knob { left: 2px; }
 .gn-lock-word { display: inline-flex; align-items: center; width: 14px; }
 .gn-padlock { vertical-align: -2px; margin-right: 6px; }
-.gn-minicom { display: block; width: 100%; border: 0; background: transparent; }
+/* Minicom lays itself out against its own viewport. Keep its height stable. */
+.gn-minicom { height: 100%; min-height: 420px; display: flex; flex-direction: column; gap: 6px; margin-top: var(--neon-gap); }
+.gn-minicom > a { align-self: flex-end; font-size: var(--neon-fs-small); }
+.gn-minicom > iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
 /* Panels dragged smaller: each scrolls inside its share. */
 .gn-top[style] > .neon-panel { min-height: 0; overflow: auto; }
 .gn-run > .gn-xc-split { margin: calc(-1 * var(--neon-gap) + 2px) 0; }
@@ -314,3 +317,26 @@
 .gn-mid { gap: 8px 12px; grid-template-columns: 1fr 1.2fr 0.6fr; }
 .gn-run .gn-mid .neon-readout .neon-readout-value { font-size: clamp(14px, 6cqw, 30px); white-space: nowrap; }
 .gn-top > .neon-panel > .neon-panel-head { flex-wrap: wrap; }
+
+.gn-run .neon-panel.fill > .gn-logpanes.split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.gn-logpane { min-width: 0; display: flex; flex-direction: column; }
+.gn-logpanes.split > :first-child { padding-right: 10px; }
+.gn-logpane + .gn-logpane { border-left: 1px solid var(--neon-line); padding-left: 10px; }
+.gn-logfiles strong { margin-right: 10px; color: var(--neon-text, currentColor); }
+.gn-logpanes.split .gn-logwho { max-width: 8em; }
+.gn-logpanes.split .gn-log td { padding-right: 6px; }
+.gn-logpanes.split .gn-log .gn-recent-note { white-space: normal; overflow-wrap: anywhere; min-width: 12em; }
+.gn-run .neon-panel-head:has(.gn-logfind) { flex-wrap: wrap; flex-shrink: 0; }
+.gn-logzoom { display: inline-flex; align-items: stretch; }
+.gn-logzoom .neon-theme { display: grid; place-items: center; padding-inline: 6px; min-height: 26px; }
+.gn-logzoom .neon-theme + .neon-theme { margin-left: -1px; }
+.gn-logzoom .tabular { min-width: 5.5ch; }
+.gn-logzoom .neon-theme:disabled { opacity: .45; cursor: default; }
+.gn-logzoom .neon-theme:enabled:hover { color: var(--neon-accent); }
+.gn-logpanes.split :is(.gn-logfiles, .gn-log, .gn-logmore) { font-size: inherit; }
+
+.gn-scope { height: 100%; display: flex; flex-direction: column; gap: var(--neon-gap); }
+.gn-scope .gn-tags { font-size: var(--neon-fs-small); }
+.gn-scope a { color: var(--neon-accent); }
+.gn-scope iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--neon-panel); }
+.gn-scope iframe[inert] { pointer-events: none; }

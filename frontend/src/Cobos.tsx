@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Checkbox } from "@mantine/core"
 import { Command, NoticeLine, Panel, StateDot } from "@neon"
 
@@ -162,28 +162,15 @@ function NameField({ board, onSaved }: { board: Board; onSaved: (m: Mch) => void
   )
 }
 
-/**
- * The minicom service's All tab (every CoBo console as a tile), framed as it is:
- * minicom draws it (`?embed=all`), so the two never drift apart. Only under the
- * portal, where minicom is the sibling service at /p/minicom/; watching only.
- */
-export function MinicomAll() {
+/** Minicom owns its navigation and permissions. The portal provides the sibling route. */
+export function MinicomScreen() {
   const base = (window as unknown as { __PORTAL_BASE__?: string }).__PORTAL_BASE__
-  const frame = useRef<HTMLIFrameElement>(null)
-  const [height, setHeight] = useState(480)
-  useEffect(() => {
-    // Same origin: follow the page's own height, so the tab scrolls as one.
-    const timer = setInterval(() => {
-      const body = frame.current?.contentDocument?.body
-      if (body && body.scrollHeight > 0) setHeight(body.scrollHeight + 8)
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [])
   if (!base) return null
-  const src = base.replace(/[^/]+\/?$/, "") + "minicom/?embed=all"
+  const src = base.replace(/[^/]+\/?$/, "") + "minicom/"
   return (
-    <Panel title="CoBo consoles" actions={<a className="faint" href={src.replace("?embed=all", "")} target="_blank" rel="noreferrer">open minicom ↗</a>}>
-      <iframe ref={frame} className="gn-minicom" src={src} title="minicom: every CoBo console" style={{ height }} />
-    </Panel>
+    <section className="gn-minicom" aria-label="Minicom">
+      <a className="faint" href={src} target="_blank" rel="noreferrer">open minicom ↗</a>
+      <iframe src={src} title="Minicom" />
+    </section>
   )
 }
